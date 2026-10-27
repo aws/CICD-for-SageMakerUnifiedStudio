@@ -2072,7 +2072,7 @@ def _resolve_and_upload_operator_code(
     Operator ``code`` must be a single ``.py``/``.sh``/``.zip`` file. Storage
     deployment has already uploaded it to S3 (as-is); this locates it in the
     deployed prefixes (by basename, like the DAG scan) and copies it — within
-    S3, no download — to ``{s3_prefix}operatorFiles/<workflow_name>-<ts><ext>``,
+    S3, no download — to ``{s3_prefix}operatorFiles/<workflow_name>-<ts>/<filename>``,
     the same location the SMUS console uses. Returns ``{name: operator_files_key}``.
 
     Reading from S3 (not the bundle) is deliberate: storage items can be local
@@ -2121,7 +2121,7 @@ def _resolve_and_upload_operator_code(
     # version here (so we don't need to set Code.S3Location.VersionId). Trade-off:
     # superseded objects under operatorFiles/ are not pruned and accumulate
     # against the account-wide code-storage quota (75 GB); periodic cleanup of
-    # old <workflow>-<ts> objects is left to the operator.
+    # old <workflow>-<ts>/ folders is left to the operator.
     timestamp = int(time.time() * 1000)
 
     missing = []
@@ -2134,8 +2134,14 @@ def _resolve_and_upload_operator_code(
             missing.append(f"{workflow_name} (code: {code_path})")
             continue
 
-        ext = os.path.splitext(source_key)[1].lower()
-        dest_key = f"{code_prefix}{workflow_name}-{timestamp}{ext}"
+        # Keep the original filename: MWAA Serverless places a single .py/.sh
+        # under its object name, and the DAG imports/invokes it by that name
+        # (python_callable: <module>.<func>). The per-deploy <workflow>-<ts>/
+        # folder keeps each deploy's object unique and immutable.
+        dest_key = (
+            f"{code_prefix}{workflow_name}-{timestamp}/"
+            f"{os.path.basename(source_key)}"
+        )
 
         # Copy within S3 (no download): the deployed code object -> operatorFiles/.
         s3_client.copy_object(

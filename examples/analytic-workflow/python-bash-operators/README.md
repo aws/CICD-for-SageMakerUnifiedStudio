@@ -47,7 +47,9 @@ The `code` value must be a single **`.py`**, **`.sh`**, or **`.zip`** file that
 is included in the bundle via `content.storage`. On deploy the CLI uploads it to
 S3 **as-is** (no repackaging) under the **`operatorFiles/`** prefix — the same
 location the SageMaker Unified Studio console uses —
-as `operatorFiles/<workflow_name>-<timestamp>.<ext>`. The DAG YAML continues to
+as `operatorFiles/<workflow_name>-<timestamp>/<filename>`. The original filename
+is preserved, so a single `.py` can be referenced as
+`python_callable: <module>.<function>`. The DAG YAML continues to
 be sent as `DefinitionS3Location`; the two are distinct S3 objects and are
 versioned together by MWAA Serverless.
 

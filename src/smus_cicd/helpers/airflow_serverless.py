@@ -171,7 +171,7 @@ def create_workflow(
         #
         # We do not set S3Location.VersionId: the caller
         # (_resolve_and_upload_operator_code) writes each deploy's code to a
-        # unique operatorFiles/<workflow>-<timestamp> key, so every deploy
+        # unique operatorFiles/<workflow>-<timestamp>/<filename> key, so every deploy
         # already points at a fresh, immutable object. That unique key is what
         # pins the code version here in place of VersionId.
         code_location = _parse_s3_location(code_s3_location)

@@ -225,9 +225,9 @@ def handle_workflow_create(
         return True
 
     # Upload operator code (PythonOperator/BashOperator) for the subset of
-    # workflows that declare a `code` path. A single .py/.sh/.zip is uploaded
-    # as-is; a directory or multiple files are zipped - matching the SMUS UI -
-    # and stored under the operatorFiles/ prefix. Keyed by the manifest
+    # workflows that declare a `code` path. A single .py/.sh/.zip is copied
+    # as-is to operatorFiles/<workflow>-<ts>/<filename>, keeping its original
+    # filename. Keyed by the manifest
     # workflowName, the same identifier the DAG loop yields below.
     code_files_in_s3 = _resolve_and_upload_operator_code(
         s3_client, s3_bucket, s3_prefix, manifest, target_config

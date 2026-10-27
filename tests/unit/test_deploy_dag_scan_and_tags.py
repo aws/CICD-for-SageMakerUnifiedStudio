@@ -177,23 +177,63 @@ def _make_code_target_config(target_directory="python-bash-operators/bundle"):
     return tc
 
 
+_FIXED_TIME = "smus_cicd.commands.deploy.time.time"
+
+
 def test_operator_code_single_file_copied_to_operator_files():
     from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
 
     s3 = _CodeS3(["proj/dev/python-bash-operators/bundle/greet.sh"])
     manifest = _make_manifest_with_code({"wf": "code/bash/greet.sh"})
 
-    result = _resolve_and_upload_operator_code(
-        s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
-    )
+    with patch(_FIXED_TIME, return_value=1700000000.0):
+        result = _resolve_and_upload_operator_code(
+            s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
+        )
 
     key = result["wf"]
-    # Copied into the operatorFiles/ prefix, keeping the .sh extension.
-    assert key.startswith("proj/dev/operatorFiles/wf-")
-    assert key.endswith(".sh")
+    # Copied into a per-deploy operatorFiles/ folder, keeping the filename.
+    assert key == "proj/dev/operatorFiles/wf-1700000000000/greet.sh"
     assert s3.copies == [
         ("proj/dev/python-bash-operators/bundle/greet.sh", key)
     ]
+
+
+def test_operator_code_single_py_keeps_original_filename():
+    """Regression: a single .py must keep its filename so the DAG's
+    python_callable (<module>.<func>) can import it by module name."""
+    from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
+
+    s3 = _CodeS3(["proj/dev/python-bash-operators/bundle/greeting.py"])
+    manifest = _make_manifest_with_code({"wf": "code/python/greeting.py"})
+
+    with patch(_FIXED_TIME, return_value=1700000000.0):
+        result = _resolve_and_upload_operator_code(
+            s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
+        )
+
+    assert result["wf"] == "proj/dev/operatorFiles/wf-1700000000000/greeting.py"
+    assert s3.copies == [
+        ("proj/dev/python-bash-operators/bundle/greeting.py", result["wf"])
+    ]
+
+
+def test_operator_code_keys_unique_per_workflow():
+    from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
+
+    s3 = _CodeS3(["proj/dev/python-bash-operators/bundle/greeting.py"])
+    manifest = _make_manifest_with_code(
+        {"wf_a": "code/python/greeting.py", "wf_b": "code/python/greeting.py"}
+    )
+
+    with patch(_FIXED_TIME, return_value=1700000000.0):
+        result = _resolve_and_upload_operator_code(
+            s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
+        )
+
+    assert result["wf_a"] == "proj/dev/operatorFiles/wf_a-1700000000000/greeting.py"
+    assert result["wf_b"] == "proj/dev/operatorFiles/wf_b-1700000000000/greeting.py"
+    assert result["wf_a"] != result["wf_b"]
 
 
 def test_operator_code_zip_copied_as_is():
@@ -202,12 +242,13 @@ def test_operator_code_zip_copied_as_is():
     s3 = _CodeS3(["proj/dev/python-bash-operators/bundle/hello_package.zip"])
     manifest = _make_manifest_with_code({"wf": "code/python/hello_package.zip"})
 
-    result = _resolve_and_upload_operator_code(
-        s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
-    )
+    with patch(_FIXED_TIME, return_value=1700000000.0):
+        result = _resolve_and_upload_operator_code(
+            s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
+        )
 
     # .zip resolved by basename and copied verbatim (no repackaging).
-    assert result["wf"].endswith(".zip")
+    assert result["wf"] == "proj/dev/operatorFiles/wf-1700000000000/hello_package.zip"
     src, dest = s3.copies[0]
     assert src == "proj/dev/python-bash-operators/bundle/hello_package.zip"
     assert dest == result["wf"]
