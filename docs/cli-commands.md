@@ -278,7 +278,7 @@ aws-smus-cicd-cli deploy [OPTIONS] [TARGET_POSITIONAL]
 
 #### Options
 - **`-m, --manifest`**: Path to bundle manifest file (default: `manifest.yaml`)
-- **`-t, --targets`**: Target name(s) - single target or comma-separated list (uses default target if not specified)
+- **`-t, --targets`**: Target name(s) (required) - a single target, a comma-separated list, and/or repeated `-t` flags (e.g. `-t test -t prod`). See [Multiple targets](#multiple-targets)
 - **`-b, --bundle-archive-path`**: Path to pre-created bundle file (optional)
 - **`--dry-run`**: Preview the deployment without making any changes. Validates the manifest, bundle, IAM permissions, resource reachability, catalog dependencies, and workflow definitions, then produces a structured report of what would happen and any issues detected. No resources are created, modified, or deleted. This is a best-effort check — a passing dry run does not guarantee deployment success.
 - **`--output`**: Output format for the dry-run report: `text` (default, human-readable) or `json` (machine-readable). Only applies when `--dry-run` is used.
@@ -291,11 +291,12 @@ aws-smus-cicd-cli deploy [OPTIONS] [TARGET_POSITIONAL]
 #### Examples
 
 ```bash
-# Deploy to default target
-aws-smus-cicd-cli deploy
+# Deploy to a single target
+aws-smus-cicd-cli deploy --targets test
 
-# Deploy to specific targets
+# Deploy to several targets, in order (test first, then prod)
 aws-smus-cicd-cli deploy --targets test,prod
+aws-smus-cicd-cli deploy -t test -t prod
 
 # Deploy with pre-created bundle
 aws-smus-cicd-cli deploy --targets test --manifest /path/to/bundle.zip
@@ -315,6 +316,15 @@ aws-smus-cicd-cli deploy --dry-run --targets test --output json
 # Skip pre-deployment validation for faster deployment
 aws-smus-cicd-cli deploy --targets test --skip-validation
 ```
+
+#### Multiple targets
+
+When `--targets` names more than one target, `deploy` deploys every one of them:
+
+- All target names are checked against the manifest before anything is deployed; unknown names are listed and nothing is deployed. The dry-run / pre-deployment validation also covers every listed target, with each finding prefixed by `[<target>]`.
+- Targets are deployed sequentially, in the order given, each with the full deployment pipeline (storage, workflow validation, bootstrap actions, events) and the same bundle.
+- Deployment is fail-fast: it stops at the first target that fails, exits non-zero, and reports which targets were already deployed and which were not.
+- Duplicate and blank entries (e.g. `test,,test`) are ignored.
 
 #### Dry Run Mode
 

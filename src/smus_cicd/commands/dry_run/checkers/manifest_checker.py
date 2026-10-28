@@ -109,7 +109,9 @@ class ManifestChecker:
             )
             return None
 
-        # Use the same logic as deploy.py _get_target_name
+        # DryRunEngine splits multi-target input and runs this checker once
+        # per stage, so stage_name is normally a single name here. The split
+        # below is kept as a defensive fallback for direct callers.
         if not context.stage_name:
             findings.append(
                 Finding(
