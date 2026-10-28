@@ -311,6 +311,156 @@ def test_operator_code_fails_fast_when_missing_from_s3():
     assert "missing.zip" in str(exc.value)
 
 
+# --- workflow_names filter (workflow.create workflowName) -------------------
+
+
+def test_find_dags_workflow_names_filter_ignores_unrelated_missing():
+    """With a filter, an unrelated workflow's missing YAML does not fail."""
+    s3 = _FakeS3(
+        {"test-prefix/workflows/a.yaml": {"workflow_a": {"dag_id": "workflow_a"}}}
+    )
+    manifest = _make_manifest(["workflow_a", "missing_workflow"])
+
+    result = _find_dag_files_in_s3(
+        s3,
+        "bucket",
+        "test-prefix/",
+        manifest,
+        _make_target_config(),
+        workflow_names={"workflow_a"},
+    )
+
+    assert result == [("test-prefix/workflows/a.yaml", "workflow_a")]
+
+
+def test_find_dags_workflow_names_filter_still_fails_for_selected_missing():
+    s3 = _FakeS3(
+        {"test-prefix/workflows/a.yaml": {"workflow_a": {"dag_id": "workflow_a"}}}
+    )
+    manifest = _make_manifest(["workflow_a", "missing_workflow"])
+
+    with pytest.raises(WorkflowYamlNotFoundError) as exc:
+        _find_dag_files_in_s3(
+            s3,
+            "bucket",
+            "test-prefix/",
+            manifest,
+            _make_target_config(),
+            workflow_names={"missing_workflow"},
+        )
+
+    assert "missing_workflow" in str(exc.value)
+    assert "workflow_a" not in str(exc.value)
+
+
+def test_find_dags_no_filter_returns_all_workflows():
+    s3 = _FakeS3(
+        {
+            "test-prefix/workflows/a.yaml": {"workflow_a": {"dag_id": "workflow_a"}},
+            "test-prefix/workflows/b.yaml": {"workflow_b": {"dag_id": "workflow_b"}},
+        }
+    )
+    manifest = _make_manifest(["workflow_a", "workflow_b"])
+
+    result = _find_dag_files_in_s3(
+        s3,
+        "bucket",
+        "test-prefix/",
+        manifest,
+        _make_target_config(),
+        workflow_names=None,
+    )
+
+    assert sorted(name for _, name in result) == ["workflow_a", "workflow_b"]
+
+
+def test_operator_code_filter_copies_only_selected():
+    from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
+
+    s3 = _CodeS3(
+        [
+            "proj/dev/python-bash-operators/bundle/a.py",
+            "proj/dev/python-bash-operators/bundle/b.py",
+        ]
+    )
+    manifest = _make_manifest_with_code({"wf_a": "code/a.py", "wf_b": "code/b.py"})
+
+    result = _resolve_and_upload_operator_code(
+        s3,
+        "bucket",
+        "proj/dev/",
+        manifest,
+        _make_code_target_config(),
+        workflow_names={"wf_a"},
+    )
+
+    assert list(result) == ["wf_a"]
+    assert len(s3.copies) == 1
+    assert s3.copies[0][0] == "proj/dev/python-bash-operators/bundle/a.py"
+
+
+def test_operator_code_filter_ignores_unrelated_missing_code():
+    from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
+
+    s3 = _CodeS3(["proj/dev/python-bash-operators/bundle/a.py"])
+    manifest = _make_manifest_with_code(
+        {"wf_a": "code/a.py", "wf_b": "code/missing.zip"}
+    )
+
+    result = _resolve_and_upload_operator_code(
+        s3,
+        "bucket",
+        "proj/dev/",
+        manifest,
+        _make_code_target_config(),
+        workflow_names={"wf_a"},
+    )
+
+    assert list(result) == ["wf_a"]
+
+
+def test_operator_code_filter_ignores_unrelated_bad_ref():
+    from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
+
+    s3 = _CodeS3(["proj/dev/python-bash-operators/bundle/a.py"])
+    manifest = _make_manifest_with_code({"wf_a": "code/a.py", "wf_b": "code/mypkg"})
+
+    result = _resolve_and_upload_operator_code(
+        s3,
+        "bucket",
+        "proj/dev/",
+        manifest,
+        _make_code_target_config(),
+        workflow_names={"wf_a"},
+    )
+
+    assert list(result) == ["wf_a"]
+
+
+def test_operator_code_no_filter_copies_all():
+    from smus_cicd.commands.deploy import _resolve_and_upload_operator_code
+
+    s3 = _CodeS3(
+        [
+            "proj/dev/python-bash-operators/bundle/a.py",
+            "proj/dev/python-bash-operators/bundle/b.py",
+        ]
+    )
+    manifest = _make_manifest_with_code({"wf_a": "code/a.py", "wf_b": "code/b.py"})
+
+    result = _resolve_and_upload_operator_code(
+        s3,
+        "bucket",
+        "proj/dev/",
+        manifest,
+        _make_code_target_config(),
+        workflow_names=None,
+    )
+
+    assert sorted(result) == ["wf_a", "wf_b"]
+    assert len(s3.copies) == 2
+
+
 def _tag_client():
     return MagicMock()
 

@@ -16,7 +16,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import typer
 
@@ -1894,6 +1894,8 @@ def _find_dag_files_in_s3(
     s3_prefix: str,
     manifest: ApplicationManifest,
     target_config,
+    *,
+    workflow_names: Optional[Iterable[str]] = None,
 ) -> List[tuple]:
     """
     Find DAG YAML files in S3 by searching target directories from deployment_configuration.
@@ -1904,6 +1906,9 @@ def _find_dag_files_in_s3(
         s3_prefix: Base S3 prefix (e.g., 'shared/')
         manifest: Pipeline manifest object
         target_config: Target configuration with deployment_configuration
+        workflow_names: Optional set of manifest ``workflowName`` values to
+            resolve. When given, only those workflows are looked up (and only
+            they can fail the lookup); ``None`` resolves every manifest workflow.
 
     Returns:
         List of tuples (s3_key, workflow_name) for workflows found in S3
@@ -1969,9 +1974,12 @@ def _find_dag_files_in_s3(
     # Resolve each manifest workflow against the single-pass lookup. A missing
     # YAML is a clear manifest error (typo, or a workflow entry left in after
     # its file was removed), so fail fast rather than silently continuing.
+    selected = set(workflow_names) if workflow_names is not None else None
     missing_workflows = []
     for workflow in manifest.content.workflows:
         workflow_name = workflow.get("workflowName", "")
+        if selected is not None and workflow_name not in selected:
+            continue
         s3_key = identifier_to_key.get(workflow_name)
         if s3_key is None:
             missing_workflows.append(workflow_name)
@@ -2066,6 +2074,8 @@ def _resolve_and_upload_operator_code(
     s3_prefix: str,
     manifest: ApplicationManifest,
     target_config,
+    *,
+    workflow_names: Optional[Iterable[str]] = None,
 ) -> Dict[str, str]:
     """Place each workflow's operator code at its ``operatorFiles/`` S3 key.
 
@@ -2083,16 +2093,24 @@ def _resolve_and_upload_operator_code(
     (files at the archive root) and point ``code`` at it — the CLI does not
     repackage. Workflows without a ``code`` field are skipped. A ``code`` that
     is not a supported single file, or that resolves to no S3 object, fails fast.
+
+    ``workflow_names`` optionally restricts processing to those manifest
+    ``workflowName`` values (e.g. a ``workflow.create`` action's
+    ``workflowName`` filter), so unrelated workflows are neither copied nor
+    able to fail the call. ``None`` processes every manifest workflow.
     """
     code_files: Dict[str, str] = {}
 
     if not manifest.content.workflows:
         return code_files
 
+    selected = set(workflow_names) if workflow_names is not None else None
     wanted = {
         wf.get("workflowName", ""): wf.get("code")
         for wf in manifest.content.workflows
-        if wf.get("code") and wf.get("workflowName")
+        if wf.get("code")
+        and wf.get("workflowName")
+        and (selected is None or wf.get("workflowName") in selected)
     }
     if not wanted:
         return code_files

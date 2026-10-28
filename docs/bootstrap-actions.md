@@ -59,7 +59,7 @@ stages:
 ```
 
 **Properties:**
-- `workflowName` (optional): Specific workflow name to create. Omit to create all workflows defined in `workflows:` section.
+- `workflowName` (optional): Specific workflow name to create. Omit to create all workflows defined in `workflows:` section. When set, the DAG YAML lookup and operator `code` upload are also limited to that workflow, so other workflows in the manifest are not touched and cannot fail this action.
 - `tags` (optional): A map of custom `key: value` tags applied to every workflow this action creates, in addition to the tags SMUS CI/CD manages automatically. Keys must be strings. See the note on reserved keys below.
 
 **Use Case:** Create workflows after all required connections exist, allowing workflow definitions to reference connections like MLflow tracking servers.
