@@ -1,0 +1,17 @@
+group_b_bash_workflow:
+  dag_id: group_b_bash_workflow
+  start_date: "2024-01-01"
+  schedule: null
+  tasks:
+    hello_group_b:
+      # BashOperator runs the single .sh supplied via this workflow's `code`.
+      # MWAA Serverless extracts the code into /usr/local/airflow/dags and the
+      # CLI keeps the original filename (operatorFiles/<workflow>-<ts>/group_b_task.sh),
+      # so the script is referenced by its exact name rather than a glob.
+      #
+      # NOTE the trailing space in bash_command. Airflow's BashOperator Jinja-
+      # templates bash_command and, if the string ends in .sh, tries to load it
+      # as a template *file* (TemplateNotFound). A trailing space is the
+      # documented workaround so it runs as a command instead.
+      operator: airflow.providers.standard.operators.bash.BashOperator
+      bash_command: "bash /usr/local/airflow/dags/group_b_task.sh "

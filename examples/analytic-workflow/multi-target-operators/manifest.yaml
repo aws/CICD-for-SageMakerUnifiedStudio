@@ -1,0 +1,102 @@
+applicationName: MultiTargetOperatorsExample
+# Multi-target example: two stages that share the SAME domain, project and
+# storage target directories, each creating and running only its own workflow
+# (bootstrap workflow.create filtered by workflowName). Deploy both at once:
+#
+#   aws-smus-cicd-cli deploy --manifest <this file> --targets test-group-a,test-group-b
+#   aws-smus-cicd-cli deploy --manifest <this file> -t test-group-a -t test-group-b
+#
+# Every listed target is deployed sequentially (fail-fast). Each stage still
+# uploads the full storage bundle below; stage selection only controls which
+# workflows are created/run and which operator code is copied for them.
+content:
+  storage:
+  # Operator code. Each workflow's `code` is a single file (no .zip); deploy
+  # copies it to operatorFiles/<workflow>-<ts>/<original filename> so the
+  # module/script keeps its name at run time. Basenames must be unique.
+  - name: code
+    include:
+    - code/python/group_a_task.py
+    - code/bash/group_b_task.sh
+    exclude:
+    - .ipynb_checkpoints/
+    - __pycache__/
+    - '*.pyc'
+  - name: workflows
+    include:
+    - workflows/
+    exclude:
+    - .ipynb_checkpoints/
+    - __pycache__/
+  workflows:
+  # Group A: PythonOperator, single .py imported as `group_a_task.run`.
+  - workflowName: group_a_python_workflow
+    connectionName: default.workflow_serverless
+    code: code/python/group_a_task.py
+  # Group B: BashOperator, single .sh invoked by its exact filename.
+  - workflowName: group_b_bash_workflow
+    connectionName: default.workflow_serverless
+    code: code/bash/group_b_task.sh
+stages:
+  # Both stages target the TEST domain/project and identical storage
+  # directories; only the bootstrap workflowName differs.
+  test-group-a:
+    stage: TEST
+    domain:
+      tags:
+        purpose: smus-cicd-testing
+      region: ${TEST_DOMAIN_REGION}
+    project:
+      name: test-marketing
+      owners:
+      - Eng1
+      - arn:aws:iam::${AWS_ACCOUNT_ID}:role/GitHubActionsRole-SMUS-CLI-Tests
+      - arn:aws:iam::${AWS_ACCOUNT_ID}:role/Admin
+    environment_variables:
+      S3_PREFIX: test
+    bootstrap:
+      actions:
+      - type: workflow.create
+        workflowName: group_a_python_workflow
+      - type: workflow.run
+        workflowName: group_a_python_workflow
+        trailLogs: true
+    deployment_configuration:
+      storage:
+      - name: code
+        connectionName: default.s3_shared
+        targetDirectory: multi-target-operators/bundle
+      - name: workflows
+        connectionName: default.s3_shared
+        targetDirectory: multi-target-operators/bundle/workflows
+  test-group-b:
+    stage: TEST
+    domain:
+      tags:
+        purpose: smus-cicd-testing
+      region: ${TEST_DOMAIN_REGION}
+    project:
+      name: test-marketing
+      owners:
+      - Eng1
+      - arn:aws:iam::${AWS_ACCOUNT_ID}:role/GitHubActionsRole-SMUS-CLI-Tests
+      - arn:aws:iam::${AWS_ACCOUNT_ID}:role/Admin
+    environment_variables:
+      S3_PREFIX: test
+    bootstrap:
+      actions:
+      - type: workflow.create
+        workflowName: group_b_bash_workflow
+      - type: workflow.run
+        workflowName: group_b_bash_workflow
+        trailLogs: true
+    deployment_configuration:
+      storage:
+      - name: code
+        connectionName: default.s3_shared
+        targetDirectory: multi-target-operators/bundle
+      - name: workflows
+        connectionName: default.s3_shared
+        targetDirectory: multi-target-operators/bundle/workflows
+tests:
+  folder: examples/analytic-workflow/multi-target-operators/app_tests/
