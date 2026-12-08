@@ -496,10 +496,12 @@ def _monitor_airflow_serverless_workflows(
                 if recent_runs:
                     latest_run = recent_runs[0]
                     run_id = latest_run.get("run_id", "N/A")
-                    run_status = latest_run.get("RunDetailSummary", {}).get("Status")
+                    # list_workflow_runs returns normalized runs ("status"),
+                    # defaulting to "UNKNOWN" when the API has no status yet.
+                    run_status = latest_run.get("status")
 
-                    # None status means initializing, treat as valid
-                    if run_status is None:
+                    # No status yet means initializing, treat as valid
+                    if run_status in (None, "UNKNOWN"):
                         run_status = "INITIALIZING"
 
                     # Track state for live monitoring
