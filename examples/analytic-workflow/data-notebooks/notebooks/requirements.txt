@@ -120,7 +120,7 @@ langsmith==0.10.17
 lazy-object-proxy==1.12.0
 libclang==18.1.1
 lightgbm==4.6.0
-llama-cloud==0.1.35
+llama-cloud==2.20.0
 llama-cloud-services==0.6.94
 llama-index==0.13.0
 llama-index-agent-openai==0.4.12
