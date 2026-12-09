@@ -1,0 +1,30 @@
+name: Deploy Multi-Target Operators
+# Deploys two stages of one manifest (same domain/project/storage, one workflow
+# each) with a single multi-value `--targets`, then runs the app tests for both.
+on:
+  push:
+    branches:
+      - main
+      - test
+    paths:
+      - 'examples/analytic-workflow/multi-target-operators/**'
+      - 'src/**'
+      - '.github/workflows/smus-direct-deploy.yml'
+      - '.github/workflows/analytic-multi-target-operators.yml'
+  workflow_dispatch:
+concurrency:
+  group: multi-target-operators-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    uses: ./.github/workflows/smus-direct-deploy.yml
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN_TEST }}
+    with:
+      manifest_path: 'examples/analytic-workflow/multi-target-operators/manifest.yaml'
+      # Comma-separated list, passed through to `deploy --targets` and
+      # `test --targets`.
+      target: 'test-group-a,test-group-b'

@@ -61,6 +61,10 @@ jobs:
         python -m pip install --upgrade pip
         pip install -e ".[dev]"
         pip install safety bandit
+        # filelock is a transitive dependency (safety, etc.). Releases <=4.2.0
+        # carry open safety advisories. safety declares filelock<4.0 but runs
+        # fine with 4.x, so force the fixed release after resolving deps.
+        pip install "filelock>=4.3.0"
     
     - name: Check for security vulnerabilities
       run: |

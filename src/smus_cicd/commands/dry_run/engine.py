@@ -10,6 +10,7 @@ errors are found.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import List, Optional, Tuple
 
 from smus_cicd.commands.dry_run.checkers import Checker
@@ -34,6 +35,7 @@ from smus_cicd.commands.dry_run.models import (
     Phase,
     Severity,
 )
+from smus_cicd.helpers.utils import parse_target_list
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +74,45 @@ class DryRunEngine:
         ]
 
     def run(self) -> DryRunReport:
-        """Execute all dry-run phases and return the completed report."""
+        """Execute all dry-run phases and return the completed report.
+
+        ``stage_name`` may be a comma-separated list (as accepted by
+        ``deploy --targets``). With a single target the report is exactly the
+        single-stage report. With several targets every stage is validated
+        independently (each with its own fail-fast), even if an earlier stage
+        failed, and all findings are merged into one report with each message
+        prefixed by ``[<stage>]``.
+        """
+        stage_names = parse_target_list(self.stage_name)
+        if len(stage_names) <= 1:
+            # Pass the raw value when nothing parsed so the manifest checker
+            # still reports "No target stage specified".
+            return self._run_single(stage_names[0] if stage_names else self.stage_name)
+
+        combined = DryRunReport()
+        for stage in stage_names:
+            stage_report = self._run_single(stage)
+            for phase, findings in stage_report.findings_by_phase.items():
+                combined.add_findings(
+                    phase, [self._tag_finding(f, stage) for f in findings]
+                )
+        return combined
+
+    @staticmethod
+    def _tag_finding(finding: Finding, stage: str) -> Finding:
+        """Return a copy of ``finding`` attributed to ``stage``."""
+        return replace(
+            finding,
+            message=f"[{stage}] {finding.message}",
+            resource=f"[{stage}] {finding.resource}" if finding.resource else None,
+            details={**(finding.details or {}), "stage": stage},
+        )
+
+    def _run_single(self, stage_name: Optional[str]) -> DryRunReport:
+        """Execute all dry-run phases for one target stage."""
         context = DryRunContext(
             manifest_file=self.manifest_file,
-            stage_name=self.stage_name,
+            stage_name=stage_name,
             bundle_path=self.bundle_path,
         )
         report = DryRunReport()

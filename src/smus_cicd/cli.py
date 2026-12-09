@@ -5,6 +5,7 @@ SMUS CI/CD CLI - Command Line Interface for SageMaker Unified Studio CI/CD Pipel
 
 import logging
 import sys
+from typing import List, Optional
 
 import typer
 from rich.console import Console
@@ -216,11 +217,15 @@ def deploy(
     manifest_file: str = typer.Option(
         "manifest.yaml", "--manifest", "-m", help="Path to application manifest file"
     ),
-    targets: str = typer.Option(
+    targets: Optional[List[str]] = typer.Option(
         None,
         "--targets",
         "-t",
-        help="Target name(s) - single target or comma-separated list (required)",
+        help=(
+            "Target name(s) - single target, comma-separated list, and/or "
+            "repeated -t (required). Targets deploy sequentially in the given "
+            "order and stop at the first failure"
+        ),
     ),
     bundle: str = typer.Option(
         None,
@@ -259,8 +264,10 @@ def deploy(
     """Deploy bundle files to target's deployment_configuration (auto-initializes infrastructure if needed)."""
     configure_logging("TEXT", LOG_LEVEL)
 
-    # Use positional argument if provided, otherwise use --targets flag
-    final_targets = target_positional if target_positional else targets
+    # Use positional argument if provided, otherwise use --targets flag.
+    # Repeated -t values are joined into one comma-separated list.
+    joined_targets = ",".join(targets) if targets else None
+    final_targets = target_positional if target_positional else joined_targets
 
     if dry_run:
         # Path 1: Standalone dry-run — EventBridge events are suppressed

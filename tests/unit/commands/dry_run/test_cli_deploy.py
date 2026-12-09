@@ -206,3 +206,42 @@ class TestFlagInteractions:
         call_args = mock_engine_cls.call_args
         assert call_args[0][3] == "text"
         mock_deploy.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# --targets / -t parsing for deploy
+# ---------------------------------------------------------------------------
+
+
+class TestDeployTargetsOption:
+    """deploy accepts a comma-separated list and/or repeated -t."""
+
+    @patch("smus_cicd.cli.deploy_command")
+    @patch("smus_cicd.cli.DryRunEngine")
+    def _invoke(self, args, mock_engine_cls, mock_deploy):
+        mock_engine_cls.return_value.run.return_value = _make_report()
+        result = runner.invoke(app, ["deploy", *args])
+        assert result.exit_code == 0, result.output
+        return mock_engine_cls, mock_deploy
+
+    def test_repeated_t_joined(self):
+        engine_cls, deploy = self._invoke(["-t", "a", "-t", "b"])
+        assert deploy.call_args[0][0] == "a,b"
+        assert engine_cls.call_args[0][1] == "a,b"
+
+    def test_comma_list_passed_through(self):
+        engine_cls, deploy = self._invoke(["--targets", "a,b"])
+        assert deploy.call_args[0][0] == "a,b"
+        assert engine_cls.call_args[0][1] == "a,b"
+
+    def test_mixed_comma_and_repeated(self):
+        _, deploy = self._invoke(["-t", "a,b", "-t", "c"])
+        assert deploy.call_args[0][0] == "a,b,c"
+
+    def test_positional_target_still_supported(self):
+        _, deploy = self._invoke(["x"])
+        assert deploy.call_args[0][0] == "x"
+
+    def test_no_target_passes_none(self):
+        _, deploy = self._invoke([])
+        assert deploy.call_args[0][0] is None

@@ -92,6 +92,12 @@ def handle_workflow_create(
             typer.echo(f"❌ Workflow '{workflow_name_filter}' not found in manifest")
             return False
 
+    # Restrict the S3 DAG lookup and operator-code upload to the filtered
+    # workflow so unrelated manifest workflows are neither touched nor able to
+    # fail this action. workflowName is a single string (see the manifest
+    # schema); None means "all workflows".
+    workflow_names = {workflow_name_filter} if workflow_name_filter else None
+
     typer.echo(f"🚀 Creating {len(workflows_to_create)} MWAA Serverless workflow(s)...")
 
     # Get required info from context
@@ -217,7 +223,12 @@ def handle_workflow_create(
     )
 
     dag_files_in_s3 = _find_dag_files_in_s3(
-        s3_client, s3_bucket, s3_prefix, manifest, target_config
+        s3_client,
+        s3_bucket,
+        s3_prefix,
+        manifest,
+        target_config,
+        workflow_names=workflow_names,
     )
 
     if not dag_files_in_s3:
@@ -225,19 +236,27 @@ def handle_workflow_create(
         return True
 
     # Upload operator code (PythonOperator/BashOperator) for the subset of
-    # workflows that declare a `code` path. A single .py/.sh/.zip is uploaded
-    # as-is; a directory or multiple files are zipped - matching the SMUS UI -
-    # and stored under the operatorFiles/ prefix. Keyed by the manifest
-    # workflowName, the same identifier the DAG loop yields below.
+    # workflows that declare a `code` path. A single .py/.sh/.zip is copied
+    # as-is to operatorFiles/<workflow>-<ts>/<filename>, keeping its original
+    # filename. Keyed by the manifest
+    # workflowName, the same identifier the DAG loop yields below. Limited to
+    # the workflowName filter (if any) so only the selected workflow's code is
+    # copied.
     code_files_in_s3 = _resolve_and_upload_operator_code(
-        s3_client, s3_bucket, s3_prefix, manifest, target_config
+        s3_client,
+        s3_bucket,
+        s3_prefix,
+        manifest,
+        target_config,
+        workflow_names=workflow_names,
     )
     if code_files_in_s3:
         typer.echo(
             f"📦 Operator code uploaded for: {', '.join(sorted(code_files_in_s3))}"
         )
 
-    # Filter by workflow name if specified
+    # Filter by workflow name if specified (cheap guard; the lookup above is
+    # already restricted to workflow_names)
     if workflow_name_filter:
         dag_files_in_s3 = [
             (s3_key, wf_name)

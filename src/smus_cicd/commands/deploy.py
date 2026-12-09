@@ -16,7 +16,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import typer
 
@@ -30,6 +30,7 @@ from ..helpers.utils import (  # noqa: F401
     build_domain_config,
     get_datazone_project_info,
     load_config,
+    parse_target_list,
 )
 
 
@@ -121,6 +122,13 @@ def _fix_airflow_role_cloudwatch_policy(role_arn: str, region: str) -> bool:
         return False
 
 
+class TargetDeploymentError(Exception):
+    """Raised when deploying a single target fails after its failure event was
+    already emitted (so the caller must not emit a second failure event)."""
+
+    event_emitted = True
+
+
 def deploy_command(
     targets: Optional[str],
     manifest_file: str,
@@ -129,13 +137,18 @@ def deploy_command(
     event_bus_name: Optional[str] = None,
 ) -> None:
     """
-    Deploy bundle files to target's deployment_configuration.
+    Deploy bundle files to each target's deployment_configuration.
 
     Automatically resolves environment variables in workflow files using ${VAR_NAME}
     and $VAR_NAME syntax based on target configuration.
 
+    Every target in ``targets`` is validated against the manifest before
+    anything is deployed. Targets are then deployed sequentially, in the given
+    order, using the same bundle. Deployment is fail-fast: the first failing
+    target stops the run (later targets are not deployed) with a non-zero exit.
+
     Args:
-        targets: Comma-separated list of target names (optional)
+        targets: Comma-separated list of target names
         manifest_file: Path to the pipeline manifest file
         bundle: Optional path to pre-created bundle file
         emit_events: Optional override for event emission
@@ -143,216 +156,298 @@ def deploy_command(
     """
     try:
         manifest = ApplicationManifest.from_file(manifest_file)
+    except Exception as e:
+        handle_error(f"Deployment failed: {e}")
 
-        stage_name = _get_target_name(targets, manifest)
-        target_config = _get_target_config(stage_name, manifest)
+    stage_names = _get_target_names(targets, manifest)
+    multi = len(stage_names) > 1
+    deployed: List[str] = []
 
-        _display_deployment_info(stage_name, target_config, manifest)
+    for idx, stage_name in enumerate(stage_names):
+        if multi:
+            typer.echo(f"\n🎯 Target {idx + 1}/{len(stage_names)}: {stage_name}")
+        try:
+            _deploy_single_target(
+                stage_name,
+                manifest,
+                manifest_file,
+                bundle,
+                emit_events,
+                event_bus_name,
+            )
+        except Exception as e:
+            # Emit deploy failed for unexpected errors (once per failure), for
+            # the target that is currently being deployed.
+            if not getattr(e, "event_emitted", False):
+                _emit_deploy_failed_event(
+                    manifest, stage_name, emit_events, event_bus_name, str(e)
+                )
+            # typer.Exit means a helper already printed the real error.
+            reason = "see error above" if isinstance(e, typer.Exit) else str(e)
+            if not multi:
+                handle_error(f"Deployment failed: {reason}")
+            not_deployed = stage_names[idx + 1 :]
+            handle_error(
+                f"Deployment failed for target '{stage_name}': {reason}. "
+                f"Already deployed: {', '.join(deployed) or 'none'}. "
+                f"Not deployed: {', '.join(not_deployed) or 'none'}"
+            )
 
-        # Build config with domain info
-        config = build_domain_config(target_config)
+        deployed.append(stage_name)
+        if multi:
+            handle_success(f"Target '{stage_name}' deployed successfully")
 
-        # Initialize event emitter
+    if multi:
+        handle_success(
+            f"Deployment completed successfully for {len(deployed)} targets: "
+            f"{', '.join(deployed)}"
+        )
+    else:
+        handle_success("Deployment completed successfully!")
+
+
+def _deploy_single_target(
+    stage_name: str,
+    manifest: ApplicationManifest,
+    manifest_file: str,
+    bundle: Optional[str],
+    emit_events: Optional[bool],
+    event_bus_name: Optional[str],
+) -> None:
+    """
+    Run the full deploy pipeline for one target.
+
+    Covers project init, QuickSight, storage/bundle deployment, workflow
+    validation, bootstrap actions and events. Raises on failure instead of
+    exiting so the caller can stop a multi-target run and report progress.
+
+    Raises:
+        TargetDeploymentError: Bundle deployment reported errors (the
+            deploy-failed event has already been emitted).
+        Exception: Any other failure, including ``typer.Exit`` raised by
+            helpers that report their own error.
+    """
+
+    target_config = _get_target_config(stage_name, manifest)
+
+    _display_deployment_info(stage_name, target_config, manifest)
+
+    # Build config with domain info
+    config = build_domain_config(target_config)
+
+    # Initialize event emitter
+    from ..helpers.monitoring import (
+        build_bundle_info,
+        build_target_info,
+        collect_metadata,
+        create_event_emitter,
+    )
+
+    emitter = create_event_emitter(
+        manifest, config["region"], emit_events, event_bus_name
+    )
+    typer.echo(
+        f"🔍 EventEmitter initialized: enabled={emitter.enabled}, bus={emitter.event_bus_name}, region={emitter.region}"
+    )
+
+    target_info = build_target_info(stage_name, target_config)
+    metadata = collect_metadata(manifest)
+    typer.echo(f"🔍 Metadata collected: {bool(metadata)}")
+
+    # Emit deploy started event
+    bundle_path = bundle or _find_bundle_file(manifest, config)
+    if bundle_path:
+        bundle_info = build_bundle_info(bundle_path)
+        result = emitter.deploy_started(
+            manifest.application_name, target_info, bundle_info, metadata
+        )
+        typer.echo(f"🔍 Deploy started event emitted: {result}")
+
+    # Initialize project if needed
+    project_manager = ProjectManager(manifest, config)
+
+    # Emit project init started
+    project_config = {
+        "name": target_config.project.name,
+        "create": target_config.project.create,
+    }
+    emitter.project_init_started(
+        manifest.application_name, target_info, project_config, metadata
+    )
+
+    try:
+        project_manager.ensure_project_exists(stage_name, target_config)
+
+        # Get comprehensive project info for bootstrap actions
+        from ..helpers.utils import get_datazone_project_info
+
+        project_info = get_datazone_project_info(target_config.project.name, config)
+        if metadata is None:
+            metadata = {}
+        metadata["project_info"] = project_info
+
+        # Add project_info to config for bootstrap actions
+        if project_info and not project_info.get("error"):
+            config["project_info"] = project_info
+            if project_info.get("domain_id"):
+                config["domain_id"] = project_info["domain_id"]
+            if project_info.get("domain_name"):
+                config["domain_name"] = project_info["domain_name"]
+
+        # Emit project init completed
+        project_info_event = {
+            "name": target_config.project.name,
+            "status": "ACTIVE",
+        }
+        emitter.project_init_completed(
+            manifest.application_name, target_info, project_info_event, metadata
+        )
+
+    except Exception as e:
+        # Emit project init failed
+        error = {
+            "stage": "project-init",
+            "code": "PROJECT_INIT_FAILED",
+            "message": str(e),
+        }
+        emitter.project_init_failed(
+            manifest.application_name, target_info, error, metadata
+        )
+        raise
+
+    # Find bundle file if not provided
+    bundle_path = bundle
+    if not bundle_path:
+        bundle_path = _find_bundle_file(manifest, config)
+
+    # Deploy QuickSight dashboards and capture imported dataset IDs
+    imported_dataset_ids = _deploy_quicksight_dashboards(
+        manifest, target_config, stage_name, config, bundle_path
+    )
+
+    # Store imported dataset IDs in config for bootstrap actions
+    if imported_dataset_ids:
+        config["imported_quicksight_datasets"] = imported_dataset_ids
+
+    # Deploy bundle and track errors (skip if no deployment_configuration)
+    deployment_success = True
+    if target_config.deployment_configuration:
+        deployment_success = _deploy_bundle_to_target(
+            target_config,
+            manifest,
+            config,
+            bundle_path,
+            stage_name,
+            emitter,
+            metadata,
+            manifest_file,
+            project_info=config.get("project_info"),
+        )
+    else:
+        typer.echo("No deployment_configuration - skipping bundle deployment")
+
+    if deployment_success:
+        # Validate deployed workflows
+        if target_config.deployment_configuration:
+            _validate_deployed_workflows(
+                target_config.deployment_configuration,
+                target_config.project.name,
+                config,
+            )
+
+        # Process bootstrap actions (after deployment completes)
+        if target_config.bootstrap:
+            typer.echo("Processing bootstrap actions...")
+            _process_bootstrap_actions(
+                target_config, stage_name, config, manifest, metadata
+            )
+        # Emit deploy completed
+        emitter.deploy_completed(
+            manifest.application_name,
+            target_info,
+            {"status": "success"},
+            metadata,
+        )
+    else:
+        # Emit deploy failed
+        error = {
+            "stage": "deploy",
+            "code": "DEPLOYMENT_FAILED",
+            "message": "Deployment failed due to errors during bundle deployment",
+        }
+        emitter.deploy_failed(manifest.application_name, target_info, error, metadata)
+        raise TargetDeploymentError(
+            "Deployment failed due to errors during bundle deployment"
+        )
+
+
+def _emit_deploy_failed_event(
+    manifest: ApplicationManifest,
+    stage_name: str,
+    emit_events: Optional[bool],
+    event_bus_name: Optional[str],
+    message: str,
+) -> None:
+    """Emit a DEPLOYMENT_ERROR deploy-failed event for ``stage_name``.
+
+    Never raises: event emission errors must not mask the deploy failure.
+    """
+    try:
         from ..helpers.monitoring import (
-            build_bundle_info,
             build_target_info,
             collect_metadata,
             create_event_emitter,
         )
 
+        target_config = _get_target_config(stage_name, manifest)
+        config = build_domain_config(target_config)
+
         emitter = create_event_emitter(
             manifest, config["region"], emit_events, event_bus_name
         )
-        typer.echo(
-            f"🔍 EventEmitter initialized: enabled={emitter.enabled}, bus={emitter.event_bus_name}, region={emitter.region}"
-        )
-
         target_info = build_target_info(stage_name, target_config)
         metadata = collect_metadata(manifest)
-        typer.echo(f"🔍 Metadata collected: {bool(metadata)}")
 
-        # Emit deploy started event
-        bundle_path = bundle or _find_bundle_file(manifest, config)
-        if bundle_path:
-            bundle_info = build_bundle_info(bundle_path)
-            result = emitter.deploy_started(
-                manifest.application_name, target_info, bundle_info, metadata
-            )
-            typer.echo(f"🔍 Deploy started event emitted: {result}")
-
-        # Initialize project if needed
-        project_manager = ProjectManager(manifest, config)
-
-        # Emit project init started
-        project_config = {
-            "name": target_config.project.name,
-            "create": target_config.project.create,
+        error = {
+            "stage": "deploy",
+            "code": "DEPLOYMENT_ERROR",
+            "message": message,
         }
-        emitter.project_init_started(
-            manifest.application_name, target_info, project_config, metadata
-        )
-
-        try:
-            project_manager.ensure_project_exists(stage_name, target_config)
-
-            # Get comprehensive project info for bootstrap actions
-            from ..helpers.utils import get_datazone_project_info
-
-            project_info = get_datazone_project_info(target_config.project.name, config)
-            if metadata is None:
-                metadata = {}
-            metadata["project_info"] = project_info
-
-            # Add project_info to config for bootstrap actions
-            if project_info and not project_info.get("error"):
-                config["project_info"] = project_info
-                if project_info.get("domain_id"):
-                    config["domain_id"] = project_info["domain_id"]
-                if project_info.get("domain_name"):
-                    config["domain_name"] = project_info["domain_name"]
-
-            # Emit project init completed
-            project_info_event = {
-                "name": target_config.project.name,
-                "status": "ACTIVE",
-            }
-            emitter.project_init_completed(
-                manifest.application_name, target_info, project_info_event, metadata
-            )
-
-        except Exception as e:
-            # Emit project init failed
-            error = {
-                "stage": "project-init",
-                "code": "PROJECT_INIT_FAILED",
-                "message": str(e),
-            }
-            emitter.project_init_failed(
-                manifest.application_name, target_info, error, metadata
-            )
-            raise
-
-        # Find bundle file if not provided
-        bundle_path = bundle
-        if not bundle_path:
-            bundle_path = _find_bundle_file(manifest, config)
-
-        # Deploy QuickSight dashboards and capture imported dataset IDs
-        imported_dataset_ids = _deploy_quicksight_dashboards(
-            manifest, target_config, stage_name, config, bundle_path
-        )
-
-        # Store imported dataset IDs in config for bootstrap actions
-        if imported_dataset_ids:
-            config["imported_quicksight_datasets"] = imported_dataset_ids
-
-        # Deploy bundle and track errors (skip if no deployment_configuration)
-        deployment_success = True
-        if target_config.deployment_configuration:
-            deployment_success = _deploy_bundle_to_target(
-                target_config,
-                manifest,
-                config,
-                bundle_path,
-                stage_name,
-                emitter,
-                metadata,
-                manifest_file,
-                project_info=config.get("project_info"),
-            )
-        else:
-            typer.echo("No deployment_configuration - skipping bundle deployment")
-
-        if deployment_success:
-            # Validate deployed workflows
-            if target_config.deployment_configuration:
-                _validate_deployed_workflows(
-                    target_config.deployment_configuration,
-                    target_config.project.name,
-                    config,
-                )
-
-            # Process bootstrap actions (after deployment completes)
-            if target_config.bootstrap:
-                typer.echo("Processing bootstrap actions...")
-                _process_bootstrap_actions(
-                    target_config, stage_name, config, manifest, metadata
-                )
-            # Emit deploy completed
-            emitter.deploy_completed(
-                manifest.application_name,
-                target_info,
-                {"status": "success"},
-                metadata,
-            )
-            handle_success("Deployment completed successfully!")
-        else:
-            # Emit deploy failed
-            error = {
-                "stage": "deploy",
-                "code": "DEPLOYMENT_FAILED",
-                "message": "Deployment failed due to errors during bundle deployment",
-            }
-            emitter.deploy_failed(
-                manifest.application_name, target_info, error, metadata
-            )
-            handle_error("Deployment failed due to errors during bundle deployment")
-
-    except Exception as e:
-        # Emit deploy failed for unexpected errors
-        try:
-            from ..helpers.monitoring import (
-                build_target_info,
-                collect_metadata,
-                create_event_emitter,
-            )
-
-            manifest = ApplicationManifest.from_file(manifest_file)
-            stage_name = _get_target_name(targets, manifest)
-            target_config = _get_target_config(stage_name, manifest)
-            config = build_domain_config(target_config)
-
-            emitter = create_event_emitter(
-                manifest, config["region"], emit_events, event_bus_name
-            )
-            target_info = build_target_info(stage_name, target_config)
-            metadata = collect_metadata(manifest)
-
-            error = {
-                "stage": "deploy",
-                "code": "DEPLOYMENT_ERROR",
-                "message": str(e),
-            }
-            emitter.deploy_failed(
-                manifest.application_name, target_info, error, metadata
-            )
-        except Exception:
-            pass  # Don't fail on event emission errors
-
-        handle_error(f"Deployment failed: {e}")
+        emitter.deploy_failed(manifest.application_name, target_info, error, metadata)
+    except Exception:
+        pass  # Don't fail on event emission errors
 
 
-def _get_target_name(targets: Optional[str], manifest: ApplicationManifest) -> str:
+def _get_target_names(
+    targets: Optional[str], manifest: ApplicationManifest
+) -> List[str]:
     """
-    Get target name from input.
+    Parse and validate the requested target names.
 
     Args:
         targets: Comma-separated target names or None
         manifest: Pipeline manifest object
 
     Returns:
-        Target name to deploy to
+        Ordered, de-duplicated list of target names, all present in the manifest
 
     Raises:
-        SystemExit: If no target is specified
+        typer.Exit: If no target is specified or any target is not in the manifest
     """
-    if not targets:
+    stage_names = parse_target_list(targets)
+    if not stage_names:
         handle_error(
             "No target specified. Use --targets to specify a target (e.g., --targets dev)"
         )
 
-    target_list = [t.strip() for t in targets.split(",")]
-    return target_list[0]  # Use first target for deployment
+    missing = [name for name in stage_names if not manifest.get_stage(name)]
+    if missing:
+        handle_error(
+            f"Target(s) not found in manifest: {', '.join(missing)}. "
+            f"Available targets: {', '.join(manifest.stages.keys())}"
+        )
+
+    return stage_names
 
 
 def _get_target_config(stage_name: str, manifest: ApplicationManifest):
@@ -1894,6 +1989,8 @@ def _find_dag_files_in_s3(
     s3_prefix: str,
     manifest: ApplicationManifest,
     target_config,
+    *,
+    workflow_names: Optional[Iterable[str]] = None,
 ) -> List[tuple]:
     """
     Find DAG YAML files in S3 by searching target directories from deployment_configuration.
@@ -1904,6 +2001,9 @@ def _find_dag_files_in_s3(
         s3_prefix: Base S3 prefix (e.g., 'shared/')
         manifest: Pipeline manifest object
         target_config: Target configuration with deployment_configuration
+        workflow_names: Optional set of manifest ``workflowName`` values to
+            resolve. When given, only those workflows are looked up (and only
+            they can fail the lookup); ``None`` resolves every manifest workflow.
 
     Returns:
         List of tuples (s3_key, workflow_name) for workflows found in S3
@@ -1969,9 +2069,12 @@ def _find_dag_files_in_s3(
     # Resolve each manifest workflow against the single-pass lookup. A missing
     # YAML is a clear manifest error (typo, or a workflow entry left in after
     # its file was removed), so fail fast rather than silently continuing.
+    selected = set(workflow_names) if workflow_names is not None else None
     missing_workflows = []
     for workflow in manifest.content.workflows:
         workflow_name = workflow.get("workflowName", "")
+        if selected is not None and workflow_name not in selected:
+            continue
         s3_key = identifier_to_key.get(workflow_name)
         if s3_key is None:
             missing_workflows.append(workflow_name)
@@ -2066,13 +2169,15 @@ def _resolve_and_upload_operator_code(
     s3_prefix: str,
     manifest: ApplicationManifest,
     target_config,
+    *,
+    workflow_names: Optional[Iterable[str]] = None,
 ) -> Dict[str, str]:
     """Place each workflow's operator code at its ``operatorFiles/`` S3 key.
 
     Operator ``code`` must be a single ``.py``/``.sh``/``.zip`` file. Storage
     deployment has already uploaded it to S3 (as-is); this locates it in the
     deployed prefixes (by basename, like the DAG scan) and copies it — within
-    S3, no download — to ``{s3_prefix}operatorFiles/<workflow_name>-<ts><ext>``,
+    S3, no download — to ``{s3_prefix}operatorFiles/<workflow_name>-<ts>/<filename>``,
     the same location the SMUS console uses. Returns ``{name: operator_files_key}``.
 
     Reading from S3 (not the bundle) is deliberate: storage items can be local
@@ -2083,16 +2188,24 @@ def _resolve_and_upload_operator_code(
     (files at the archive root) and point ``code`` at it — the CLI does not
     repackage. Workflows without a ``code`` field are skipped. A ``code`` that
     is not a supported single file, or that resolves to no S3 object, fails fast.
+
+    ``workflow_names`` optionally restricts processing to those manifest
+    ``workflowName`` values (e.g. a ``workflow.create`` action's
+    ``workflowName`` filter), so unrelated workflows are neither copied nor
+    able to fail the call. ``None`` processes every manifest workflow.
     """
     code_files: Dict[str, str] = {}
 
     if not manifest.content.workflows:
         return code_files
 
+    selected = set(workflow_names) if workflow_names is not None else None
     wanted = {
         wf.get("workflowName", ""): wf.get("code")
         for wf in manifest.content.workflows
-        if wf.get("code") and wf.get("workflowName")
+        if wf.get("code")
+        and wf.get("workflowName")
+        and (selected is None or wf.get("workflowName") in selected)
     }
     if not wanted:
         return code_files
@@ -2121,7 +2234,7 @@ def _resolve_and_upload_operator_code(
     # version here (so we don't need to set Code.S3Location.VersionId). Trade-off:
     # superseded objects under operatorFiles/ are not pruned and accumulate
     # against the account-wide code-storage quota (75 GB); periodic cleanup of
-    # old <workflow>-<ts> objects is left to the operator.
+    # old <workflow>-<ts>/ folders is left to the operator.
     timestamp = int(time.time() * 1000)
 
     missing = []
@@ -2134,8 +2247,14 @@ def _resolve_and_upload_operator_code(
             missing.append(f"{workflow_name} (code: {code_path})")
             continue
 
-        ext = os.path.splitext(source_key)[1].lower()
-        dest_key = f"{code_prefix}{workflow_name}-{timestamp}{ext}"
+        # Keep the original filename: MWAA Serverless places a single .py/.sh
+        # under its object name, and the DAG imports/invokes it by that name
+        # (python_callable: <module>.<func>). The per-deploy <workflow>-<ts>/
+        # folder keeps each deploy's object unique and immutable.
+        dest_key = (
+            f"{code_prefix}{workflow_name}-{timestamp}/"
+            f"{os.path.basename(source_key)}"
+        )
 
         # Copy within S3 (no download): the deployed code object -> operatorFiles/.
         s3_client.copy_object(

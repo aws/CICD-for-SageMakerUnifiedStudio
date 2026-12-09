@@ -203,3 +203,44 @@ def test_monitor_no_domain(mock_from_file, mock_load_config, sample_manifest):
     with patch("builtins.open", mock_open(read_data=sample_manifest)):
         result = runner.invoke(app, ["monitor", "--manifest", "test.yaml"])
         assert result.exit_code == 1  # Should fail without domain
+
+
+def _monitor_serverless_with_runs(runs):
+    """Run _monitor_airflow_serverless_workflows against one tagged workflow."""
+    from smus_cicd.commands.monitor import _monitor_airflow_serverless_workflows
+
+    manifest = MagicMock()
+    manifest.application_name = "TestPipeline"
+    target_config = MagicMock()
+    target_config.project.name = "test-project"
+    workflow = {
+        "name": "TestPipeline_test_project_wf",
+        "workflow_arn": "arn:aws:airflow-serverless:us-east-1:123456789012:workflow/wf",
+        "tags": {"Pipeline": "TestPipeline", "Target": "test-project"},
+    }
+    with patch(
+        "smus_cicd.helpers.airflow_serverless.list_workflows", return_value=[workflow]
+    ), patch(
+        "smus_cicd.helpers.airflow_serverless.get_workflow_status",
+        return_value={"status": "READY"},
+    ), patch(
+        "smus_cicd.helpers.airflow_serverless.list_workflow_runs", return_value=runs
+    ):
+        data = _monitor_airflow_serverless_workflows(
+            manifest, target_config, {"region": "us-east-1"}, "JSON"
+        )
+    return data["mwaa-serverless"]["workflows"]["TestPipeline_test_project_wf"]
+
+
+def test_monitor_serverless_reports_normalized_run_status():
+    """Run status comes from the helper's normalized 'status' key."""
+    runs = [{"run_id": "run123456789", "status": "SUCCESS", "started_at": None}]
+    wf = _monitor_serverless_with_runs(runs)
+    assert wf["run_status"] == "SUCCESS"
+    assert wf["run_id"] == "run123456789"
+
+
+def test_monitor_serverless_unknown_run_status_is_initializing():
+    """A run without a status yet (helper default 'UNKNOWN') shows INITIALIZING."""
+    runs = [{"run_id": "run1", "status": "UNKNOWN", "started_at": None}]
+    assert _monitor_serverless_with_runs(runs)["run_status"] == "INITIALIZING"

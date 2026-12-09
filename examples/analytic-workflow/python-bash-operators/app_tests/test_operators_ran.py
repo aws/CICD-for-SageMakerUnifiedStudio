@@ -11,11 +11,25 @@ the target project's connection details.
 """
 
 import os
+import re
 
 import boto3
 import pytest
 
 _APPLICATION_NAME = "PythonBashOperatorsExample"
+
+
+def _generated_workflow_name(application_name, project_name, workflow_name):
+    """Reproduce the CLI's workflow-name generation.
+
+    deploy._generate_workflow_name joins application / project / dag names with
+    underscores and sanitizes every non [A-Za-z0-9_] character to '_' (MWAA
+    Serverless names allow only that set), so a hyphenated project like
+    'test-marketing' becomes 'test_marketing'. The test must match that exact
+    name, not the raw manifest values.
+    """
+    parts = (application_name, project_name, workflow_name)
+    return "_".join(re.sub(r"[^A-Za-z0-9_]", "_", p) for p in parts)
 
 
 def _airflow_serverless_client(region):
@@ -54,7 +68,9 @@ def _find_workflow_arn(client, full_name):
 
 
 def _assert_workflow_succeeded(region, project_name, workflow_name):
-    full_name = f"{_APPLICATION_NAME}_{project_name}_{workflow_name}"
+    full_name = _generated_workflow_name(
+        _APPLICATION_NAME, project_name, workflow_name
+    )
     client = _airflow_serverless_client(region)
 
     arn = _find_workflow_arn(client, full_name)
