@@ -596,6 +596,11 @@ def _resolve_cross_references(
         source_type_id = resource.get("typeIdentifier")
         if source_type_id and source_type_id in id_map.get("assetTypes", {}):
             resolved["typeIdentifier"] = id_map["assetTypes"][source_type_id]
+        # Remap glossary term IDs; IDs not in the map pass through unchanged
+        asset_terms = resource.get("glossaryTerms")
+        if asset_terms:
+            term_map = id_map.get("glossaryTerms", {})
+            resolved["glossaryTerms"] = [term_map.get(t, t) for t in asset_terms]
 
     elif resource_type == "dataProducts":
         # Resolve asset identifiers and glossary term IDs inside items
@@ -1102,6 +1107,8 @@ def _import_resource(
                     kwargs["description"] = resolved["description"]
                 if merged:
                     kwargs["formsInput"] = merged
+                if resolved.get("glossaryTerms"):
+                    kwargs["glossaryTerms"] = resolved["glossaryTerms"]
                 # DataZone has no update_asset; use create_asset_revision instead
                 client.create_asset_revision(**kwargs)
             else:
@@ -1118,6 +1125,8 @@ def _import_resource(
                     kwargs["formsInput"] = normalized_forms
                 if resolved.get("externalIdentifier"):
                     kwargs["externalIdentifier"] = resolved["externalIdentifier"]
+                if resolved.get("glossaryTerms"):
+                    kwargs["glossaryTerms"] = resolved["glossaryTerms"]
                 response = client.create_asset(**kwargs)
                 id_map["assets"][source_id] = response.get("id")
 

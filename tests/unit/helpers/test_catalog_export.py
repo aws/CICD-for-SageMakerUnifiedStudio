@@ -358,6 +358,25 @@ class TestEnrichDataProductItems(unittest.TestCase):
 class TestSerializeResource(unittest.TestCase):
     """Test _serialize_resource function."""
 
+    def test_serialize_asset_includes_glossary_terms(self):
+        """Asset glossary term associations are exported."""
+        resource = {
+            "assetItem": {
+                "identifier": "a1",
+                "name": "A",
+                "glossaryTerms": ["t1", "t2"],
+            }
+        }
+        result = _serialize_resource(resource, "assets")
+        self.assertEqual(result["glossaryTerms"], ["t1", "t2"])
+
+    def test_serialize_asset_omits_empty_glossary_terms(self):
+        """No glossaryTerms key when the asset has none or an empty list."""
+        for terms in ({}, {"glossaryTerms": []}):
+            resource = {"assetItem": {"identifier": "a1", "name": "A", **terms}}
+            result = _serialize_resource(resource, "assets")
+            self.assertNotIn("glossaryTerms", result)
+
     def test_serialize_glossary(self):
         """Test serializing a glossary."""
         resource = {

@@ -217,6 +217,23 @@ class TestResolveCrossReferences(unittest.TestCase):
         resolved = _resolve_cross_references(resource, "glossaryTerms", id_map)
         self.assertEqual(resolved["glossaryId"], "tgt-g1")
 
+    def test_resolve_asset_glossary_terms(self):
+        resource = {
+            "sourceId": "a1",
+            "name": "A1",
+            "glossaryTerms": ["src-t1", "ext-t"],
+        }
+        id_map = {
+            "glossaries": {},
+            "glossaryTerms": {"src-t1": "tgt-t1"},
+            "formTypes": {},
+            "assetTypes": {},
+            "assets": {},
+            "dataProducts": {},
+        }
+        resolved = _resolve_cross_references(resource, "assets", id_map)
+        self.assertEqual(resolved["glossaryTerms"], ["tgt-t1", "ext-t"])
+
     def test_resolve_asset_type_identifier(self):
         resource = {"sourceId": "a1", "name": "Asset1", "typeIdentifier": "src-at1"}
         id_map = {
@@ -1357,6 +1374,37 @@ class TestImportResourceAssetUpdate(unittest.TestCase):
         form_names = {f.get("formName") or f.get("typeIdentifier") for f in forms}
         self.assertIn("CustomForm", form_names)
         self.assertIn("ManagedForm", form_names)
+
+    def test_update_asset_passes_remapped_glossary_terms(self):
+        client = MagicMock()
+        client.get_asset.return_value = {"formsOutput": []}
+        id_map = self._empty_id_map()
+        id_map["assets"]["src-a1"] = "existing-a1"
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {"sourceId": "src-a1", "name": "A1", "glossaryTerms": ["src-t1"]}
+        _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        kwargs = client.create_asset_revision.call_args[1]
+        self.assertEqual(kwargs["glossaryTerms"], ["tgt-t1"])
+
+    def test_update_asset_omits_glossary_terms_when_absent(self):
+        client = MagicMock()
+        client.get_asset.return_value = {"formsOutput": []}
+        id_map = self._empty_id_map()
+        id_map["assets"]["src-a1"] = "existing-a1"
+        resource = {"sourceId": "src-a1", "name": "A1"}
+        _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        kwargs = client.create_asset_revision.call_args[1]
+        self.assertNotIn("glossaryTerms", kwargs)
+
+    def test_create_asset_passes_remapped_glossary_terms(self):
+        client = MagicMock()
+        client.create_asset.return_value = {"id": "new-a1"}
+        id_map = self._empty_id_map()
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {"sourceId": "src-a1", "name": "A1", "glossaryTerms": ["src-t1"]}
+        _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        kwargs = client.create_asset.call_args[1]
+        self.assertEqual(kwargs["glossaryTerms"], ["tgt-t1"])
 
     def test_update_asset_get_asset_failure_still_works(self):
         client = MagicMock()

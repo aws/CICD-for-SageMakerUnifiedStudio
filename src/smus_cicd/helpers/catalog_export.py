@@ -232,6 +232,9 @@ def _serialize_resource(resource: Dict[str, Any], resource_type: str) -> Dict[st
         # Include externalIdentifier when present
         if asset.get("externalIdentifier"):
             serialized["externalIdentifier"] = asset["externalIdentifier"]
+        # Preserve glossary term associations (API rejects empty lists)
+        if asset.get("glossaryTerms"):
+            serialized["glossaryTerms"] = list(asset["glossaryTerms"])
         # Capture listing status to determine publish state during import
         # GetAsset nests it under listing.listingStatus; Search API may have it at top level
         listing_status = asset.get("listingStatus") or (
