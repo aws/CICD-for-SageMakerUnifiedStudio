@@ -1207,6 +1207,41 @@ class TestExportedFieldsNotEmpty(unittest.TestCase):
         result = _serialize_resource(search_result, "assets")
         self.assertEqual(result["formsInput"], [], "Search result has no formsOutput")
 
+    @patch("smus_cicd.helpers.catalog_export._search_resources")
+    @patch("smus_cicd.helpers.catalog_export._search_type_resources")
+    @patch("smus_cicd.helpers.catalog_export._get_datazone_client")
+    def test_export_warns_for_unbundled_asset_terms(
+        self, mock_get_client, mock_types, mock_search
+    ):
+        """Asset terms not in the exported terms trigger a bundle-time warning."""
+        mock_types.return_value = []
+
+        def search(client, domain_id, project_id, scope):
+            if scope == "ASSET":
+                return [
+                    {
+                        "assetItem": {
+                            "identifier": "a1",
+                            "name": "A1",
+                            "glossaryTerms": ["t-in", "t-ext"],
+                        }
+                    }
+                ]
+            if scope == "GLOSSARY_TERM":
+                return [{"glossaryTermItem": {"id": "t-in", "name": "T"}}]
+            return []
+
+        mock_search.side_effect = search
+        client = MagicMock()
+        client.get_asset.side_effect = Exception("use search data")
+        mock_get_client.return_value = client
+        with self.assertLogs("smus_cicd.helpers.catalog_export", "WARNING") as logs:
+            result = export_catalog("domain-1", "proj-1", "us-east-1")
+        self.assertEqual(result["assets"][0]["glossaryTerms"], ["t-in", "t-ext"])
+        warnings = [m for m in logs.output if "t-ext" in m and "A1" in m]
+        self.assertEqual(len(warnings), 1)
+        self.assertFalse([m for m in logs.output if "t-in " in m])
+
     @patch("smus_cicd.helpers.catalog_export._get_datazone_client")
     def test_all_resource_types_have_source_id_and_name(self, mock_get_client):
         """Verify every exported resource has non-None sourceId and name."""
