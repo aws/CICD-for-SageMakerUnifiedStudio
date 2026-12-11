@@ -232,6 +232,9 @@ def _serialize_resource(resource: Dict[str, Any], resource_type: str) -> Dict[st
         # Include externalIdentifier when present
         if asset.get("externalIdentifier"):
             serialized["externalIdentifier"] = asset["externalIdentifier"]
+        # Preserve glossary term associations (API rejects empty lists)
+        if asset.get("glossaryTerms"):
+            serialized["glossaryTerms"] = list(asset["glossaryTerms"])
         # Capture listing status to determine publish state during import
         # GetAsset nests it under listing.listingStatus; Search API may have it at top level
         listing_status = asset.get("listingStatus") or (
@@ -399,6 +402,22 @@ def export_catalog(
         result[resource_type] = [
             _serialize_resource(item, resource_type) for item in items
         ]
+
+    # Warn about asset terms that are not bundled (e.g. owned by another
+    # project's glossary); another domain cannot resolve them on import.
+    bundled_term_ids = {t.get("sourceId") for t in result["glossaryTerms"]}
+    unbundled: Dict[str, List[str]] = {}
+    for asset in result["assets"]:
+        for term_id in asset.get("glossaryTerms", []):
+            if term_id not in bundled_term_ids:
+                unbundled.setdefault(term_id, []).append(asset.get("name"))
+    for term_id, asset_names in unbundled.items():
+        logger.warning(
+            "Glossary term %s used by asset(s) %s is not part of this project's "
+            "export; it cannot be resolved when importing into another domain",
+            term_id,
+            ", ".join(str(n) for n in asset_names),
+        )
 
     total_resources = sum(len(result[rt]) for rt in ALL_RESOURCE_TYPES)
     if total_resources == 0:
