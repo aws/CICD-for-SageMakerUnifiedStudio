@@ -35,3 +35,5 @@ jobs:
       # Comma-separated list, passed through to `deploy --targets` and
       # `test --targets`.
       target: 'test-group-a,test-group-b'
+      # Remove the example's workflows and declared S3 prefixes after the tests.
+      destroy_after_deploy: true
