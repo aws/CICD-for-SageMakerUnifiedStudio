@@ -190,7 +190,7 @@ def test_operator_code_single_file_copied_to_operator_files():
 
     key = result["wf"]
     # Copied into a per-deploy operatorFiles/<application>/ folder, keeping the filename.
-    assert key == "proj/dev/operatorFiles/My_App/wf-1700000000000/greet.sh"
+    assert key == "proj/dev/operatorFiles/My-App/wf-1700000000000/greet.sh"
     assert s3.copies == [("proj/dev/python-bash-operators/bundle/greet.sh", key)]
 
 
@@ -207,7 +207,7 @@ def test_operator_code_single_py_keeps_original_filename():
             s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
         )
 
-    assert result["wf"] == "proj/dev/operatorFiles/My_App/wf-1700000000000/greeting.py"
+    assert result["wf"] == "proj/dev/operatorFiles/My-App/wf-1700000000000/greeting.py"
     assert s3.copies == [
         ("proj/dev/python-bash-operators/bundle/greeting.py", result["wf"])
     ]
@@ -227,10 +227,10 @@ def test_operator_code_keys_unique_per_workflow():
         )
 
     assert (
-        result["wf_a"] == "proj/dev/operatorFiles/My_App/wf_a-1700000000000/greeting.py"
+        result["wf_a"] == "proj/dev/operatorFiles/My-App/wf_a-1700000000000/greeting.py"
     )
     assert (
-        result["wf_b"] == "proj/dev/operatorFiles/My_App/wf_b-1700000000000/greeting.py"
+        result["wf_b"] == "proj/dev/operatorFiles/My-App/wf_b-1700000000000/greeting.py"
     )
     assert result["wf_a"] != result["wf_b"]
 
@@ -249,7 +249,7 @@ def test_operator_code_zip_copied_as_is():
     # .zip resolved by basename and copied verbatim (no repackaging).
     assert (
         result["wf"]
-        == "proj/dev/operatorFiles/My_App/wf-1700000000000/hello_package.zip"
+        == "proj/dev/operatorFiles/My-App/wf-1700000000000/hello_package.zip"
     )
     src, dest = s3.copies[0]
     assert src == "proj/dev/python-bash-operators/bundle/hello_package.zip"

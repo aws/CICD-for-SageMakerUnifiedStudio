@@ -9,9 +9,20 @@ from smus_cicd.helpers.destroy_validator import _resolve_operator_code_targets
 from smus_cicd.helpers.operator_code import operator_files_app_prefix
 
 
-def test_prefix_is_slash_terminated_and_sanitized():
-    assert operator_files_app_prefix("p/", "My-App") == "p/operatorFiles/My_App/"
-    assert operator_files_app_prefix("", "a/b ../c") == "operatorFiles/a_b____c/"
+def test_prefix_is_slash_terminated_and_encoded():
+    assert operator_files_app_prefix("p/", "My-App") == "p/operatorFiles/My-App/"
+    assert operator_files_app_prefix("", "a/b ../c") == (
+        "operatorFiles/a_2Fb_20_2E_2E_2Fc/"
+    )
+    assert operator_files_app_prefix("", "..") == "operatorFiles/_2E_2E/"
+
+
+def test_distinct_names_never_share_a_folder():
+    names = ["My-App", "My.App", "My_App", "My App", "My/App", "MyApp", "My_5FApp"]
+    prefixes = [operator_files_app_prefix("p/", n) for n in names]
+    assert len(set(prefixes)) == len(names)
+    for p in prefixes:
+        assert p.count("/") == 3 and p.endswith("/")
 
 
 def test_prefix_requires_application_name():
