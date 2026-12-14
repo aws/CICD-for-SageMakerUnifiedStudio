@@ -12,9 +12,16 @@ on:
       - '.github/workflows/analytic-python-bash-operators.yml'
   workflow_dispatch:
 
+# One shared group for every workflow that deploys into the `test-marketing`
+# project (analytic-multi-target-operators.yml and
+# analytic-python-bash-operators.yml),
+# so they never deploy to the project at the same time. cancel-in-progress is
+# false: a running deploy is never interrupted half-way through AWS calls; a
+# newer run waits instead (GitHub keeps at most one pending run per group and
+# replaces older pending ones).
 concurrency:
-  group: python-bash-operators-${{ github.ref }}
-  cancel-in-progress: true
+  group: test-marketing-deploy
+  cancel-in-progress: false
 
 permissions:
   id-token: write
