@@ -7,7 +7,7 @@ bash_operator_workflow:
       # BashOperator runs a Bash command. MWAA Serverless extracts this
       # workflow's `code` package into the Airflow DAGs directory,
       # /usr/local/airflow/dags. The CLI uploads the single .sh under a
-      # per-deploy folder (operatorFiles/<workflow>-<ts>/greet.sh), so the
+      # per-deploy folder (operatorFiles/<application>/<workflow>-<ts>/greet.sh), so the
       # original "greet.sh" name is preserved. The glob below works either
       # way and is kept as-is.
       #

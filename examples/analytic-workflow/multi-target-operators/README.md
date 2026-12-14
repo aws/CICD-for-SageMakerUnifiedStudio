@@ -41,7 +41,7 @@ multi-target-operators/
    Each stage prints `📦 Operator code uploaded for: <its workflow>` and only
    that workflow's code is copied.
 3. **Single-file operator code keeps its original filename.** A single `.py` or
-   `.sh` `code` file is copied to `operatorFiles/<workflow>-<ts>/<original filename>`,
+   `.sh` `code` file is copied to `operatorFiles/<application>/<workflow>-<ts>/<original filename>`,
    so `python_callable: group_a_task.run` imports cleanly and the BashOperator
    can call `/usr/local/airflow/dags/group_b_task.sh` by its exact name.
 
@@ -83,9 +83,12 @@ It removes only what the manifest defines: the two
 `MultiTargetOperatorsExample_test_marketing_*` workflows and the S3 objects under
 `<connection prefix>/multi-target-operators/bundle`. It never deletes the
 `test-marketing` project (`project.create` is not set) and does not touch the
-python-bash example. It does **not** remove `operatorFiles/<workflow>-<ts>/`
-objects, which the deploy writes next to the declared directories, so those
-still accumulate against the code-storage quota.
+python-bash example. It also deletes this application's operator code,
+`<connection prefix>/operatorFiles/MultiTargetOperatorsExample/`, which deploy
+writes next to the declared directories, so it no longer accumulates against the
+code-storage quota. Other applications' `operatorFiles/<app>/` folders and the
+legacy un-namespaced `operatorFiles/<workflow>-<ts>/` folders written by older
+deploys are not touched.
 
 The workflow shares the concurrency group `test-marketing-deploy`
 (`cancel-in-progress: false`) with `analytic-python-bash-operators.yml`, so the

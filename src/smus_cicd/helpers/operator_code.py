@@ -15,10 +15,31 @@ repackage — multiple modules or third-party dependencies must be packaged into
 from __future__ import annotations
 
 import os
+import re
 from typing import Optional, Tuple
 
 # Operator code file types MWAA Serverless accepts, uploaded as-is.
 OPERATOR_CODE_EXTENSIONS: Tuple[str, ...] = (".py", ".sh", ".zip")
+
+
+OPERATOR_FILES_DIR = "operatorFiles"
+
+
+def operator_files_app_prefix(s3_prefix: str, application_name: str) -> str:
+    """Return the application-scoped S3 folder for deployed operator code.
+
+    Layout: ``{s3_prefix}operatorFiles/{application}/``. ``deploy`` writes
+    ``<workflow>-<ts>/<filename>`` under it and ``destroy`` deletes exactly this
+    folder. The application name is normalized like the generated workflow name
+    (anything outside ``[A-Za-z0-9_]`` becomes ``_``), so it is always one
+    slash-free path segment. The trailing ``/`` keeps
+    ``operatorFiles/<app>-other/`` and ``operatorFiles/<app>x/`` out of a prefix
+    match.
+    """
+    safe_app = re.sub(r"[^A-Za-z0-9_]", "_", application_name or "")
+    if not safe_app:
+        raise ValueError("application name is required to place operator code")
+    return f"{s3_prefix}{OPERATOR_FILES_DIR}/{safe_app}/"
 
 
 def is_code_artifact(path: str) -> bool:

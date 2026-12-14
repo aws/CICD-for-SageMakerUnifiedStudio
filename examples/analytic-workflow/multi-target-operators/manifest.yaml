@@ -12,7 +12,7 @@ applicationName: MultiTargetOperatorsExample
 content:
   storage:
   # Operator code. Each workflow's `code` is a single file (no .zip); deploy
-  # copies it to operatorFiles/<workflow>-<ts>/<original filename> so the
+  # copies it to operatorFiles/<application>/<workflow>-<ts>/<original filename> so the
   # module/script keeps its name at run time. Basenames must be unique.
   - name: code
     include:

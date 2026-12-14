@@ -405,7 +405,7 @@ def test_handle_workflow_create_passes_code_location(mock_action, mock_context):
         mock_find.return_value = [("s3-key.yaml", "test_workflow")]
         # Discovery maps the manifest workflowName -> uploaded code object key.
         mock_find_code.return_value = {
-            "test_workflow": "test-prefix/operatorFiles/test_workflow-1700000000000/my_package.zip"
+            "test_workflow": "test-prefix/operatorFiles/TestApp/test_workflow-1700000000000/my_package.zip"
         }
         mock_name.return_value = "TestApp_test_project_test_workflow"
         mock_resolver.return_value.resolve.return_value = "resolved: yaml"
@@ -423,7 +423,7 @@ def test_handle_workflow_create_passes_code_location(mock_action, mock_context):
     assert result is True
     _, kwargs = mock_airflow.create_workflow.call_args
     assert kwargs["code_s3_location"] == (
-        "s3://test-bucket/test-prefix/operatorFiles/"
+        "s3://test-bucket/test-prefix/operatorFiles/TestApp/"
         "test_workflow-1700000000000/my_package.zip"
     )
 

@@ -19,6 +19,7 @@ from ..helpers.boto3_client import create_client
 from ..helpers.connections import get_project_connections
 from ..helpers.datazone import get_domain_from_target_config, get_project_id_by_name
 from ..helpers.logger import get_logger
+from ..helpers.operator_code import operator_files_app_prefix
 from ..helpers.operator_registry import OPERATOR_REGISTRY
 from ..helpers.quicksight import (
     QuickSightDeploymentError,
@@ -303,6 +304,55 @@ def _resolve_s3_targets(stage_config, connections: dict) -> List[S3Target]:
 # ---------------------------------------------------------------------------
 
 
+def _resolve_operator_code_targets(
+    stage_config,
+    connections: dict,
+    application_name: str,
+    declared_targets: List[S3Target],
+) -> List[S3Target]:
+    """
+    Build the S3 prefixes holding operator code that ``deploy`` uploaded.
+
+    ``deploy`` copies each workflow's ``code`` file to
+    ``{connection_s3_prefix}operatorFiles/{application}/<workflow>-<ts>/<file>``,
+    next to (not inside) the declared storage targetDirectories. Only this
+    application's folder is returned, as an exact prefix ending in ``/``, so
+    other applications' folders, sibling names such as ``<app>x`` and the legacy
+    un-namespaced ``operatorFiles/<workflow>-<ts>/`` folders are never matched.
+    A target already covered by a declared prefix is skipped (it is deleted
+    with that prefix).
+    """
+    dc = stage_config.deployment_configuration
+    if not dc or not dc.storage or not application_name:
+        return []
+    targets: List[S3Target] = []
+    seen = set()
+    for entry in dc.storage:
+        conn = connections.get(entry.connectionName, {})
+        s3_uri = conn.get("s3Uri", "")
+        bucket = conn.get("bucket_name", "")
+        if not bucket and s3_uri:
+            bucket = s3_uri.replace("s3://", "").split("/", 1)[0]
+        if not bucket or not s3_uri:
+            continue
+        parts = s3_uri.replace("s3://", "").split("/", 1)
+        # Same value deploy uses as ``s3_prefix`` (no normalization).
+        base_prefix = parts[1] if len(parts) > 1 else ""
+        prefix = operator_files_app_prefix(base_prefix, application_name)
+        if (bucket, prefix) in seen:
+            continue
+        seen.add((bucket, prefix))
+        if any(
+            d.bucket == bucket and prefix.startswith(d.prefix.rstrip("/") + "/")
+            for d in declared_targets
+        ):
+            continue
+        targets.append(
+            S3Target(bucket=bucket, prefix=prefix, connection_name=entry.connectionName)
+        )
+    return targets
+
+
 def _validate_stage(
     stage_name: str, stage_config, manifest, region: str
 ) -> ValidationResult:
@@ -517,6 +567,7 @@ def _validate_stage(
                 )
 
     # --- S3 targets ---
+    s3_targets: List[S3Target] = []
     if dc:
         try:
             s3_targets = _resolve_s3_targets(stage_config, connections)
@@ -535,6 +586,34 @@ def _validate_stage(
                 )
         except Exception as e:
             warnings.append(f"[{stage_name}] Could not resolve S3 targets: {e}")
+    # --- Operator code uploaded by deploy (operatorFiles/<application>/) ---
+    if dc:
+        try:
+            has_operator_code = any(
+                wf.get("code") for wf in (manifest.content.workflows or []) if wf
+            )
+            for target in (
+                _resolve_operator_code_targets(
+                    stage_config, connections, manifest.application_name, s3_targets
+                )
+                if has_operator_code
+                else []
+            ):
+                resources.append(
+                    ResourceToDelete(
+                        resource_type="s3_prefix",
+                        resource_id=f"s3://{target.bucket}/{target.prefix}",
+                        stage=stage_name,
+                        metadata={
+                            "bucket": target.bucket,
+                            "prefix": target.prefix,
+                            "connection_name": target.connection_name,
+                            "kind": "operator_code",
+                        },
+                    )
+                )
+        except Exception as e:
+            warnings.append(f"[{stage_name}] Could not resolve operator code: {e}")
 
     # --- Catalog resources ---
     if dc and dc.catalog is not None:

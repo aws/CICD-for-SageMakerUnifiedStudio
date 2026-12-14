@@ -6,7 +6,7 @@ group_b_bash_workflow:
     hello_group_b:
       # BashOperator runs the single .sh supplied via this workflow's `code`.
       # MWAA Serverless extracts the code into /usr/local/airflow/dags and the
-      # CLI keeps the original filename (operatorFiles/<workflow>-<ts>/group_b_task.sh),
+      # CLI keeps the original filename (operatorFiles/<application>/<workflow>-<ts>/group_b_task.sh),
       # so the script is referenced by its exact name rather than a glob.
       #
       # NOTE the trailing space in bash_command. Airflow's BashOperator Jinja-

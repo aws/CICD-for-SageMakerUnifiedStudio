@@ -24,7 +24,11 @@ from ..application import ApplicationManifest
 from ..helpers import datazone, deployment
 from ..helpers.boto3_client import create_client
 from ..helpers.error_handler import handle_error, handle_success
-from ..helpers.operator_code import code_ref_error, is_code_artifact
+from ..helpers.operator_code import (
+    code_ref_error,
+    is_code_artifact,
+    operator_files_app_prefix,
+)
 from ..helpers.project_manager import ProjectManager
 from ..helpers.utils import (  # noqa: F401
     build_domain_config,
@@ -2127,12 +2131,6 @@ def _derive_workflow_search_prefixes(s3_prefix: str, target_config) -> List[str]
     return search_prefixes
 
 
-# Default S3 sub-prefix for operator code packages. Matches where the SMUS UI
-# stores uploaded Python/Bash operator files, so a manifest that does not
-# configure an explicit location lands code in the same place the console does.
-_OPERATOR_FILES_PREFIX = "operatorFiles"
-
-
 def _find_operator_code_key_in_s3(
     s3_client, s3_bucket: str, search_prefixes: List[str], code_basename: str
 ) -> Optional[str]:
@@ -2184,7 +2182,7 @@ def _resolve_and_upload_operator_code(
     Operator ``code`` must be a single ``.py``/``.sh``/``.zip`` file. Storage
     deployment has already uploaded it to S3 (as-is); this locates it in the
     deployed prefixes (by basename, like the DAG scan) and copies it — within
-    S3, no download — to ``{s3_prefix}operatorFiles/<workflow_name>-<ts>/<filename>``,
+    S3, no download — to ``{s3_prefix}operatorFiles/<application>/<workflow_name>-<ts>/<filename>``,
     the same location the SMUS console uses. Returns ``{name: operator_files_key}``.
 
     Reading from S3 (not the bundle) is deliberate: storage items can be local
@@ -2235,13 +2233,16 @@ def _resolve_and_upload_operator_code(
         )
 
     search_prefixes = _derive_workflow_search_prefixes(s3_prefix, target_config)
-    code_prefix = f"{s3_prefix}{_OPERATOR_FILES_PREFIX}/"
+    # Namespaced by application so `destroy` can delete this application's
+    # operator code without touching another application's files in the same
+    # project (which may reuse a workflowName).
+    code_prefix = operator_files_app_prefix(s3_prefix, manifest.application_name)
     # A unique per-deploy key gives deterministic, immutable snapshotting - each
     # deploy points the workflow at a fresh object - which is what pins the code
     # version here (so we don't need to set Code.S3Location.VersionId). Trade-off:
-    # superseded objects under operatorFiles/ are not pruned and accumulate
-    # against the account-wide code-storage quota (75 GB); periodic cleanup of
-    # old <workflow>-<ts>/ folders is left to the operator.
+    # superseded objects under operatorFiles/<application>/ are not pruned on
+    # redeploy and accumulate against the account-wide code-storage quota
+    # (75 GB); `destroy` deletes the whole operatorFiles/<application>/ folder.
     timestamp = int(time.time() * 1000)
 
     missing = []

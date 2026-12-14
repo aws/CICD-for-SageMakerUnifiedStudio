@@ -5,7 +5,7 @@ group_a_python_workflow:
   tasks:
     hello_group_a:
       # PythonOperator runs group_a_task.run. The workflow's `code` is a single
-      # .py file; deploy copies it to operatorFiles/<workflow>-<ts>/group_a_task.py
+      # .py file; deploy copies it to operatorFiles/<application>/<workflow>-<ts>/group_a_task.py
       # (original name kept), so `import group_a_task` resolves at run time.
       # `python_callable` is module_name.function_name.
       operator: airflow.providers.standard.operators.python.PythonOperator

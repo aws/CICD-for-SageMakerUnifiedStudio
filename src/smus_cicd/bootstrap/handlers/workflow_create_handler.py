@@ -237,7 +237,7 @@ def handle_workflow_create(
 
     # Upload operator code (PythonOperator/BashOperator) for the subset of
     # workflows that declare a `code` path. A single .py/.sh/.zip is copied
-    # as-is to operatorFiles/<workflow>-<ts>/<filename>, keeping its original
+    # as-is to operatorFiles/<application>/<workflow>-<ts>/<filename>, keeping its original
     # filename. Keyed by the manifest
     # workflowName, the same identifier the DAG loop yields below. Limited to
     # the workflowName filter (if any) so only the selected workflow's code is

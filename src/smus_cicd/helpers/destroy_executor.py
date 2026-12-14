@@ -373,7 +373,19 @@ def _destroy_stage(
                     )
                 )
                 continue
-            s3_helper.delete_objects(bucket, object_keys, region=effective_region)
+            if resource.metadata.get("kind") == "operator_code":
+                # delete_objects accepts at most 1000 keys per call and returns
+                # False on failure; surface that instead of reporting success.
+                for i in range(0, len(object_keys), 1000):
+                    if not s3_helper.delete_objects(
+                        bucket, object_keys[i : i + 1000], region=effective_region
+                    ):
+                        raise RuntimeError(
+                            f"Failed to delete operator code objects in "
+                            f"s3://{bucket}/{prefix}"
+                        )
+            else:
+                s3_helper.delete_objects(bucket, object_keys, region=effective_region)
             _log(f"  ✅ Deleted {len(object_keys)} objects from s3://{bucket}/{prefix}")
             results.append(
                 ResourceResult(

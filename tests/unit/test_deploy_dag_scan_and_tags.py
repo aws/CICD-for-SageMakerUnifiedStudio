@@ -38,6 +38,7 @@ def _make_manifest(workflow_names):
 def _make_manifest_with_code(workflow_code):
     """workflow_code: {workflowName: code_path_or_None}."""
     manifest = MagicMock()
+    manifest.application_name = "My-App"
     workflows = []
     for name, code in workflow_code.items():
         entry = {"workflowName": name}
@@ -117,9 +118,7 @@ def test_find_dags_scans_each_yaml_once():
     )
     manifest = _make_manifest(["workflow_a", "workflow_b", "workflow_c"])
 
-    _find_dag_files_in_s3(
-        s3, "bucket", "test-prefix/", manifest, _make_target_config()
-    )
+    _find_dag_files_in_s3(s3, "bucket", "test-prefix/", manifest, _make_target_config())
 
     # 3 files scanned once each — not 3 workflows x 3 files.
     assert s3.get_object_calls == 3
@@ -158,9 +157,7 @@ class _CodeS3:
         class _Paginator:
             def paginate(self, Bucket=None, Prefix=None):
                 yield {
-                    "Contents": [
-                        {"Key": k} for k in keys if k.startswith(Prefix or "")
-                    ]
+                    "Contents": [{"Key": k} for k in keys if k.startswith(Prefix or "")]
                 }
 
         return _Paginator()
@@ -192,11 +189,9 @@ def test_operator_code_single_file_copied_to_operator_files():
         )
 
     key = result["wf"]
-    # Copied into a per-deploy operatorFiles/ folder, keeping the filename.
-    assert key == "proj/dev/operatorFiles/wf-1700000000000/greet.sh"
-    assert s3.copies == [
-        ("proj/dev/python-bash-operators/bundle/greet.sh", key)
-    ]
+    # Copied into a per-deploy operatorFiles/<application>/ folder, keeping the filename.
+    assert key == "proj/dev/operatorFiles/My_App/wf-1700000000000/greet.sh"
+    assert s3.copies == [("proj/dev/python-bash-operators/bundle/greet.sh", key)]
 
 
 def test_operator_code_single_py_keeps_original_filename():
@@ -212,7 +207,7 @@ def test_operator_code_single_py_keeps_original_filename():
             s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
         )
 
-    assert result["wf"] == "proj/dev/operatorFiles/wf-1700000000000/greeting.py"
+    assert result["wf"] == "proj/dev/operatorFiles/My_App/wf-1700000000000/greeting.py"
     assert s3.copies == [
         ("proj/dev/python-bash-operators/bundle/greeting.py", result["wf"])
     ]
@@ -231,8 +226,12 @@ def test_operator_code_keys_unique_per_workflow():
             s3, "bucket", "proj/dev/", manifest, _make_code_target_config()
         )
 
-    assert result["wf_a"] == "proj/dev/operatorFiles/wf_a-1700000000000/greeting.py"
-    assert result["wf_b"] == "proj/dev/operatorFiles/wf_b-1700000000000/greeting.py"
+    assert (
+        result["wf_a"] == "proj/dev/operatorFiles/My_App/wf_a-1700000000000/greeting.py"
+    )
+    assert (
+        result["wf_b"] == "proj/dev/operatorFiles/My_App/wf_b-1700000000000/greeting.py"
+    )
     assert result["wf_a"] != result["wf_b"]
 
 
@@ -248,7 +247,10 @@ def test_operator_code_zip_copied_as_is():
         )
 
     # .zip resolved by basename and copied verbatim (no repackaging).
-    assert result["wf"] == "proj/dev/operatorFiles/wf-1700000000000/hello_package.zip"
+    assert (
+        result["wf"]
+        == "proj/dev/operatorFiles/My_App/wf-1700000000000/hello_package.zip"
+    )
     src, dest = s3.copies[0]
     assert src == "proj/dev/python-bash-operators/bundle/hello_package.zip"
     assert dest == result["wf"]
