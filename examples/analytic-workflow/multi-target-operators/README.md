@@ -73,5 +73,22 @@ aws-smus-cicd-cli test   --manifest $M --targets test-group-a,test-group-b
 `.github/workflows/analytic-multi-target-operators.yml` ("Deploy Multi-Target
 Operators") calls the reusable `smus-direct-deploy.yml` with
 `target: 'test-group-a,test-group-b'`, which passes that list to both
-`deploy --targets` and `test --targets`. It runs in the test account only and
-has no destroy step, so the workflows stay in place.
+`deploy --targets` and `test --targets`. It runs in the test account only.
+
+The call sets `destroy_after_deploy: true`, so a final `destroy` job runs
+`aws-smus-cicd-cli destroy --targets test-group-a,test-group-b --force` after
+the tests, including when the tests fail (it is skipped if the deploy job
+failed or the run was cancelled, and a failed test still fails the workflow).
+It removes only what the manifest defines: the two
+`MultiTargetOperatorsExample_test_marketing_*` workflows and the S3 objects under
+`<connection prefix>/multi-target-operators/bundle`. It never deletes the
+`test-marketing` project (`project.create` is not set) and does not touch the
+python-bash example. It does **not** remove `operatorFiles/<workflow>-<ts>/`
+objects, which the deploy writes next to the declared directories, so those
+still accumulate against the code-storage quota.
+
+The workflow shares the concurrency group `test-marketing-deploy`
+(`cancel-in-progress: false`) with `analytic-python-bash-operators.yml`, so the
+two never deploy into `test-marketing` at the same time. A run waits for the
+running one instead of cancelling it; GitHub keeps only the newest pending run
+per group.
