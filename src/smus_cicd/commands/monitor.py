@@ -125,7 +125,7 @@ def _check_status_changes(
                         run_status = status or "COMPLETED"
 
                     # Check for status change
-                    key = f"{stage_name}:{workflow_name}:{run_id}"
+                    key = f"{target_project}:{workflow_name}:{run_id}"
                     prev_status = previous_states.get(key)
 
                     if prev_status and prev_status != run_status:

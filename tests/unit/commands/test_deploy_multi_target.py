@@ -324,3 +324,24 @@ def test_single_target_success_runs_full_pipeline(single_target_env):
     assert single_target_env["bootstrap"].call_args.args[1] == "b"
     single_target_env["emitter"].deploy_completed.assert_called_once()
     single_target_env["success"].assert_not_called()
+
+
+def test_single_target_looks_up_bundle_once(single_target_env):
+    single_target_env["bundle"].return_value = True
+    with patch(f"{_D}._find_bundle_file", return_value="bundle.zip") as mock_find:
+        _deploy_single_target("b", MagicMock(), "m.yaml", None, None, None)
+    mock_find.assert_called_once()
+    assert single_target_env["bundle"].call_args.args[3] == "bundle.zip"
+
+
+@patch(PATCH_EMIT_FAILED)
+@patch(PATCH_SINGLE)
+@patch(PATCH_FROM_FILE)
+def test_typer_exit_event_uses_readable_reason(mock_from_file, mock_single, mock_emit):
+    """str(typer.Exit(1)) is '1'; the DEPLOYMENT_ERROR event must not carry it."""
+    mock_from_file.return_value = _make_manifest(("a",))
+    mock_single.side_effect = typer.Exit(1)
+    result = _invoke("a")
+    assert result.exit_code == 1
+    mock_emit.assert_called_once()
+    assert mock_emit.call_args.args[4] == "see error above"

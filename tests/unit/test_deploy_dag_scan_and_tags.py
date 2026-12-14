@@ -517,3 +517,25 @@ def test_apply_tags_noop_when_empty():
 
     mock_af.create_airflow_serverless_client.assert_not_called()
     client.tag_resource.assert_not_called()
+
+
+def test_find_dags_stops_scanning_once_all_selected_found():
+    """Only the selected workflow is wanted, so the scan ends once it is found."""
+    s3 = _FakeS3(
+        {
+            "test-prefix/workflows/a.yaml": {"workflow_a": {"dag_id": "workflow_a"}},
+            "test-prefix/workflows/b.yaml": {"workflow_b": {"dag_id": "workflow_b"}},
+            "test-prefix/workflows/c.yaml": {"workflow_c": {"dag_id": "workflow_c"}},
+        }
+    )
+    manifest = _make_manifest(["workflow_a", "workflow_b", "workflow_c"])
+    result = _find_dag_files_in_s3(
+        s3,
+        "bucket",
+        "test-prefix/",
+        manifest,
+        _make_target_config(),
+        workflow_names=["workflow_a"],
+    )
+    assert result == [("test-prefix/workflows/a.yaml", "workflow_a")]
+    assert s3.get_object_calls == 1

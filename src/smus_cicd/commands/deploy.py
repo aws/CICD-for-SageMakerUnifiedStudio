@@ -178,12 +178,13 @@ def deploy_command(
         except Exception as e:
             # Emit deploy failed for unexpected errors (once per failure), for
             # the target that is currently being deployed.
+            # typer.Exit means a helper already printed the real error, and its
+            # str() is only the exit code (e.g. "1"), so use a readable reason.
+            reason = "see error above" if isinstance(e, typer.Exit) else str(e)
             if not getattr(e, "event_emitted", False):
                 _emit_deploy_failed_event(
-                    manifest, stage_name, emit_events, event_bus_name, str(e)
+                    manifest, stage_name, emit_events, event_bus_name, reason
                 )
-            # typer.Exit means a helper already printed the real error.
-            reason = "see error above" if isinstance(e, typer.Exit) else str(e)
             if not multi:
                 handle_error(f"Deployment failed: {reason}")
             not_deployed = stage_names[idx + 1 :]
@@ -314,11 +315,6 @@ def _deploy_single_target(
             manifest.application_name, target_info, error, metadata
         )
         raise
-
-    # Find bundle file if not provided
-    bundle_path = bundle
-    if not bundle_path:
-        bundle_path = _find_bundle_file(manifest, config)
 
     # Deploy QuickSight dashboards and capture imported dataset IDs
     imported_dataset_ids = _deploy_quicksight_dashboards(
@@ -2027,8 +2023,18 @@ def _find_dag_files_in_s3(
 
     identifier_to_key: Dict[str, str] = {}
     scanned_keys = set()
+    # Workflows this call must resolve. The scan stops as soon as all of them
+    # are found (first match wins, so stopping early never changes a result).
+    selected = set(workflow_names) if workflow_names is not None else None
+    wanted = {
+        w.get("workflowName", "")
+        for w in manifest.content.workflows
+        if selected is None or w.get("workflowName", "") in selected
+    }
 
     for search_prefix in search_prefixes:
+        if wanted and wanted.issubset(identifier_to_key):
+            break
         try:
             paginator = s3_client.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=s3_bucket, Prefix=search_prefix):
@@ -2036,6 +2042,8 @@ def _find_dag_files_in_s3(
                     continue
 
                 for obj in page["Contents"]:
+                    if wanted and wanted.issubset(identifier_to_key):
+                        break
                     s3_key = obj["Key"]
                     # Skip editor/build artifacts (see _is_editor_or_build_artifact).
                     if _is_editor_or_build_artifact(s3_key):
@@ -2069,7 +2077,6 @@ def _find_dag_files_in_s3(
     # Resolve each manifest workflow against the single-pass lookup. A missing
     # YAML is a clear manifest error (typo, or a workflow entry left in after
     # its file was removed), so fail fast rather than silently continuing.
-    selected = set(workflow_names) if workflow_names is not None else None
     missing_workflows = []
     for workflow in manifest.content.workflows:
         workflow_name = workflow.get("workflowName", "")

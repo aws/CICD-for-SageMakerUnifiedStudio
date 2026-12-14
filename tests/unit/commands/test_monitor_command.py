@@ -60,3 +60,42 @@ stages:
             assert "Target 'nonexistent' not found" in result.stderr
         finally:
             os.unlink(temp_file)
+
+
+def test_check_status_changes_uses_same_key_as_table_monitor():
+    """_monitor_airflow_serverless_workflows stores live state under the project
+    name; _check_status_changes must look it up under the same key, even when
+    the stage name differs from the project name."""
+    from smus_cicd.commands import monitor
+
+    manifest = MagicMock()
+    manifest.application_name = "App"
+    stage = MagicMock()
+    stage.project.name = "proj"
+    manifest.stages = {"stage-x": stage}
+    wf = {
+        "workflow_arn": "arn:wf",
+        "name": "wf1",
+        "tags": {"Pipeline": "App", "Target": "proj"},
+    }
+    previous_states = {"proj:wf1:run-12345678": "RUNNING"}
+    run = {"run_id": "run-12345678", "status": "SUCCESS"}
+    with patch.object(
+        monitor.ApplicationManifest, "from_file", return_value=manifest
+    ), patch.object(
+        monitor, "build_domain_config", return_value={"region": "r"}
+    ), patch.object(
+        monitor, "target_uses_serverless_airflow", return_value=True
+    ), patch(
+        "smus_cicd.helpers.airflow_serverless.list_workflows", return_value=[wf]
+    ), patch(
+        "smus_cicd.helpers.airflow_serverless.list_workflow_runs", return_value=[run]
+    ), patch(
+        "smus_cicd.helpers.airflow_serverless.is_workflow_run_active",
+        return_value=False,
+    ), patch.object(
+        monitor.typer, "echo"
+    ) as echo:
+        monitor._check_status_changes("stage-x", "m.yaml", "TEXT", previous_states)
+    assert any("RUNNING → SUCCESS" in str(c.args[0]) for c in echo.call_args_list)
+    assert previous_states == {"proj:wf1:run-12345678": "SUCCESS"}
