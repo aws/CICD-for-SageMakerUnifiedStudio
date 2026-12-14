@@ -572,6 +572,7 @@ def _remap_term_ids(
     bundle_term_ids: Optional[Set[str]],
     same_domain: bool,
     context: str,
+    disabled_term_ids: Optional[Set[str]] = None,
 ) -> List[str]:
     """
     Remap source glossary term IDs to target IDs.
@@ -581,12 +582,23 @@ def _remap_term_ids(
     different domain (the source ID is meaningless there). Unmapped IDs of
     terms outside the bundle are kept only for same-domain imports, where the
     source ID is still valid.
+
+    Terms exported with status DISABLED are dropped with a warning: DataZone
+    rejects them in create_asset / create_asset_revision ("is not enabled"),
+    and one rejected term would otherwise fail the whole list.
     """
     term_map = id_map.get("glossaryTerms", {})
     bundled = bundle_term_ids or set()
+    disabled = disabled_term_ids or set()
     result: List[str] = []
     for term_id in term_ids:
-        if term_id in term_map:
+        if term_id in disabled:
+            logger.warning(
+                "Dropping glossary term %s from %s: term is DISABLED",
+                term_id,
+                context,
+            )
+        elif term_id in term_map:
             result.append(term_map[term_id])
         elif term_id not in bundled and same_domain:
             result.append(term_id)
@@ -599,12 +611,41 @@ def _remap_term_ids(
     return result
 
 
+def _remap_term_relations(
+    term_relations: Dict[str, Any],
+    id_map: Dict[str, Dict[str, str]],
+    bundle_term_ids: Optional[Set[str]],
+    same_domain: bool,
+    context: str,
+) -> Dict[str, Any]:
+    """
+    Remap the term IDs in each termRelations list with _remap_term_ids.
+    Relation types left with no IDs are omitted; non-list values are kept.
+    """
+    resolved: Dict[str, Any] = {}
+    for relation_type, term_ids in term_relations.items():
+        if isinstance(term_ids, list):
+            remapped = _remap_term_ids(
+                term_ids,
+                id_map,
+                bundle_term_ids,
+                same_domain,
+                f"{context} {relation_type}",
+            )
+            if remapped:
+                resolved[relation_type] = remapped
+        else:
+            resolved[relation_type] = term_ids
+    return resolved
+
+
 def _resolve_cross_references(
     resource: Dict[str, Any],
     resource_type: str,
     id_map: Dict[str, Dict[str, str]],
     bundle_term_ids: Optional[Set[str]] = None,
     same_domain: bool = False,
+    disabled_term_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
     Replace source identifiers in cross-reference fields with target identifiers.
@@ -615,6 +656,7 @@ def _resolve_cross_references(
         id_map: Mapping from source to target identifiers
         bundle_term_ids: Source IDs of glossary terms contained in the bundle
         same_domain: True when the target domain is the bundle's source domain
+        disabled_term_ids: Source IDs of bundled terms with status DISABLED
 
     Returns:
         Resource dict with resolved cross-references
@@ -630,15 +672,17 @@ def _resolve_cross_references(
         # Resolve termRelations — each relation type maps to a list of term IDs
         term_relations = resource.get("termRelations")
         if term_relations and isinstance(term_relations, dict):
-            resolved_relations: Dict[str, Any] = {}
-            term_map = id_map.get("glossaryTerms", {})
-            for relation_type, term_ids in term_relations.items():
-                if isinstance(term_ids, list):
-                    resolved_ids = [term_map.get(tid, tid) for tid in term_ids]
-                    resolved_relations[relation_type] = resolved_ids
-                else:
-                    resolved_relations[relation_type] = term_ids
-            resolved["termRelations"] = resolved_relations
+            resolved_relations = _remap_term_relations(
+                term_relations,
+                id_map,
+                bundle_term_ids,
+                same_domain,
+                f"term {resource.get('name')}",
+            )
+            if resolved_relations:
+                resolved["termRelations"] = resolved_relations
+            else:
+                resolved.pop("termRelations", None)
 
     elif resource_type == "assets":
         # Resolve typeIdentifier reference
@@ -654,6 +698,7 @@ def _resolve_cross_references(
                 bundle_term_ids,
                 same_domain,
                 f"asset {resource.get('name')}",
+                disabled_term_ids,
             )
             if remapped:
                 resolved["glossaryTerms"] = remapped
@@ -679,6 +724,7 @@ def _resolve_cross_references(
                         bundle_term_ids,
                         same_domain,
                         f"data product {resource.get('name')}",
+                        disabled_term_ids,
                     )
                     if remapped:
                         item_copy["glossaryTerms"] = remapped
@@ -1049,6 +1095,7 @@ def _import_resource(
     id_map: Dict[str, Dict[str, str]],
     bundle_term_ids: Optional[Set[str]] = None,
     same_domain: bool = False,
+    disabled_term_ids: Optional[Set[str]] = None,
 ) -> Tuple[bool, bool]:
     """
     Create or update a single resource in the target project.
@@ -1062,6 +1109,7 @@ def _import_resource(
         id_map: Identifier mapping
         bundle_term_ids: Source IDs of glossary terms contained in the bundle
         same_domain: True when the target domain is the bundle's source domain
+        disabled_term_ids: Source IDs of bundled terms with status DISABLED
 
     Returns:
         Tuple of (success, is_update)
@@ -1079,7 +1127,12 @@ def _import_resource(
 
     # Resolve cross-references
     resolved = _resolve_cross_references(
-        resource, resource_type, id_map, bundle_term_ids, same_domain
+        resource,
+        resource_type,
+        id_map,
+        bundle_term_ids,
+        same_domain,
+        disabled_term_ids,
     )
 
     try:
@@ -1606,6 +1659,11 @@ def import_catalog(
         if t.get("sourceId")
     }
     same_domain = catalog_data.get("metadata", {}).get("sourceDomainId") == domain_id
+    disabled_term_ids = {
+        t["sourceId"]
+        for t in catalog_data.get("glossaryTerms", [])
+        if t.get("sourceId") and t.get("status") == "DISABLED"
+    }
 
     # Initialize counters
     created = 0
@@ -1629,6 +1687,7 @@ def import_catalog(
                 id_map,
                 bundle_term_ids,
                 same_domain,
+                disabled_term_ids,
             )
             if success:
                 if is_update:
@@ -1656,15 +1715,15 @@ def import_catalog(
         if not target_id:
             continue
         # Resolve term relation IDs from source → target
-        resolved_relations: Dict[str, Any] = {}
-        term_map = id_map.get("glossaryTerms", {})
-        for relation_type, term_ids in term_relations.items():
-            if isinstance(term_ids, list):
-                resolved_relations[relation_type] = [
-                    term_map.get(tid, tid) for tid in term_ids
-                ]
-            else:
-                resolved_relations[relation_type] = term_ids
+        resolved_relations = _remap_term_relations(
+            term_relations,
+            id_map,
+            bundle_term_ids,
+            same_domain,
+            f"term {term.get('name')}",
+        )
+        if not resolved_relations:
+            continue
         # Resolve glossaryId
         glossary_id = term.get("glossaryId")
         target_glossary_id = id_map.get("glossaries", {}).get(glossary_id, glossary_id)
