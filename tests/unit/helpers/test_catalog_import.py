@@ -15,6 +15,8 @@ from smus_cicd.helpers.catalog_import import (
     _normalize_external_identifier,
     _normalize_forms_input_for_api,
     _publish_resource,
+    _remap_term_ids,
+    _remap_term_relations,
     _resolve_cross_references,
     _search_target_resources,
     _search_target_type_resources,
@@ -216,6 +218,25 @@ class TestResolveCrossReferences(unittest.TestCase):
         }
         resolved = _resolve_cross_references(resource, "glossaryTerms", id_map)
         self.assertEqual(resolved["glossaryId"], "tgt-g1")
+
+    def test_resolve_asset_glossary_terms(self):
+        resource = {
+            "sourceId": "a1",
+            "name": "A1",
+            "glossaryTerms": ["src-t1", "ext-t"],
+        }
+        id_map = {
+            "glossaries": {},
+            "glossaryTerms": {"src-t1": "tgt-t1"},
+            "formTypes": {},
+            "assetTypes": {},
+            "assets": {},
+            "dataProducts": {},
+        }
+        resolved = _resolve_cross_references(
+            resource, "assets", id_map, same_domain=True
+        )
+        self.assertEqual(resolved["glossaryTerms"], ["tgt-t1", "ext-t"])
 
     def test_resolve_asset_type_identifier(self):
         resource = {"sourceId": "a1", "name": "Asset1", "typeIdentifier": "src-at1"}
@@ -1058,7 +1079,9 @@ class TestResolveCrossReferencesDataProducts(unittest.TestCase):
             "assets": {"src-a1": "tgt-a1"},
             "dataProducts": {},
         }
-        resolved = _resolve_cross_references(resource, "dataProducts", id_map)
+        resolved = _resolve_cross_references(
+            resource, "dataProducts", id_map, same_domain=True
+        )
         self.assertEqual(resolved["items"][0]["identifier"], "tgt-a1")
         self.assertEqual(resolved["items"][0]["glossaryTerms"], ["tgt-t1", "src-t2"])
         self.assertEqual(resolved["items"][1]["identifier"], "src-a2")
@@ -1078,7 +1101,9 @@ class TestResolveCrossReferencesDataProducts(unittest.TestCase):
             "assets": {},
             "dataProducts": {},
         }
-        resolved = _resolve_cross_references(resource, "glossaryTerms", id_map)
+        resolved = _resolve_cross_references(
+            resource, "glossaryTerms", id_map, {"src-t2"}, True
+        )
         self.assertEqual(resolved["termRelations"]["isA"], ["tgt-t2", "src-t3"])
 
     def test_term_relations_non_list_preserved(self):
@@ -1150,6 +1175,7 @@ class TestImportResourceGlossaryTerms(unittest.TestCase):
             "status": "ENABLED",
             "termRelations": {"isA": ["t2"]},
         }
+        id_map["glossaryTerms"]["t2"] = "tgt-t2"
         success, is_update = _import_resource(
             client, "d1", "p1", resource, "glossaryTerms", id_map
         )
@@ -1357,6 +1383,37 @@ class TestImportResourceAssetUpdate(unittest.TestCase):
         form_names = {f.get("formName") or f.get("typeIdentifier") for f in forms}
         self.assertIn("CustomForm", form_names)
         self.assertIn("ManagedForm", form_names)
+
+    def test_update_asset_passes_remapped_glossary_terms(self):
+        client = MagicMock()
+        client.get_asset.return_value = {"formsOutput": []}
+        id_map = self._empty_id_map()
+        id_map["assets"]["src-a1"] = "existing-a1"
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {"sourceId": "src-a1", "name": "A1", "glossaryTerms": ["src-t1"]}
+        _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        kwargs = client.create_asset_revision.call_args[1]
+        self.assertEqual(kwargs["glossaryTerms"], ["tgt-t1"])
+
+    def test_update_asset_omits_glossary_terms_when_absent(self):
+        client = MagicMock()
+        client.get_asset.return_value = {"formsOutput": []}
+        id_map = self._empty_id_map()
+        id_map["assets"]["src-a1"] = "existing-a1"
+        resource = {"sourceId": "src-a1", "name": "A1"}
+        _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        kwargs = client.create_asset_revision.call_args[1]
+        self.assertNotIn("glossaryTerms", kwargs)
+
+    def test_create_asset_passes_remapped_glossary_terms(self):
+        client = MagicMock()
+        client.create_asset.return_value = {"id": "new-a1"}
+        id_map = self._empty_id_map()
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {"sourceId": "src-a1", "name": "A1", "glossaryTerms": ["src-t1"]}
+        _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        kwargs = client.create_asset.call_args[1]
+        self.assertEqual(kwargs["glossaryTerms"], ["tgt-t1"])
 
     def test_update_asset_get_asset_failure_still_works(self):
         client = MagicMock()
@@ -2260,5 +2317,377 @@ class TestIdentifyExtraTargetResourcesBranches(unittest.TestCase):
         self.assertEqual(len(to_delete["glossaries"]), 0)
 
 
+def _conflict():
+    return ClientError({"Error": {"Code": "ConflictException"}}, "op")
+
+
+def _client_error(code):
+    return ClientError({"Error": {"Code": code}}, "op")
+
+
+def _term_id_map():
+    return {
+        rt: {}
+        for rt in [
+            "glossaries",
+            "glossaryTerms",
+            "formTypes",
+            "assetTypes",
+            "assets",
+            "dataProducts",
+        ]
+    }
+
+
+class TestRemapTermIds(unittest.TestCase):
+    def setUp(self):
+        self.id_map = _term_id_map()
+        self.id_map["glossaryTerms"]["t1"] = "tgt-t1"
+
+    def test_mapped_ids_are_replaced(self):
+        result = _remap_term_ids(["t1"], self.id_map, {"t1"}, False, "ctx")
+        self.assertEqual(result, ["tgt-t1"])
+
+    def test_bundled_term_with_failed_import_is_dropped(self):
+        result = _remap_term_ids(["t2"], self.id_map, {"t2"}, True, "ctx")
+        self.assertEqual(result, [])
+
+    def test_external_term_same_domain_passes_through(self):
+        result = _remap_term_ids(["ext"], self.id_map, {"t1"}, True, "ctx")
+        self.assertEqual(result, ["ext"])
+
+    def test_external_term_cross_domain_is_dropped_with_warning(self):
+        with self.assertLogs("smus_cicd.helpers.catalog_import", "WARNING") as logs:
+            result = _remap_term_ids(["t1", "ext"], self.id_map, {"t1"}, False, "ctx")
+        self.assertEqual(result, ["tgt-t1"])
+        self.assertIn("ext", logs.output[0])
+
+    def test_asset_with_only_unmappable_terms_omits_key(self):
+        resource = {"sourceId": "a1", "name": "A1", "glossaryTerms": ["ext"]}
+        resolved = _resolve_cross_references(resource, "assets", self.id_map)
+        self.assertNotIn("glossaryTerms", resolved)
+
+    def test_bundle_without_glossary_terms_is_unchanged(self):
+        resource = {"sourceId": "a1", "name": "A1"}
+        resolved = _resolve_cross_references(resource, "assets", self.id_map)
+        self.assertNotIn("glossaryTerms", resolved)
+
+
+class TestTermConflictAndMatching(unittest.TestCase):
+    def test_term_conflict_records_existing_target_id(self):
+        client = MagicMock()
+        client.create_glossary_term.side_effect = _conflict()
+        client.search.return_value = {
+            "items": [
+                {"glossaryTermItem": {"id": "other", "name": "Rev", "glossaryId": "x"}},
+                {
+                    "glossaryTermItem": {
+                        "id": "tgt-t1",
+                        "name": "Rev",
+                        "glossaryId": "g",
+                    }
+                },
+            ]
+        }
+        id_map = _term_id_map()
+        id_map["glossaries"]["src-g"] = "g"
+        term = {"sourceId": "src-t1", "name": "Rev", "glossaryId": "src-g"}
+        result = _import_resource(client, "d1", "p1", term, "glossaryTerms", id_map)
+        self.assertEqual(result, (True, True))
+        self.assertEqual(id_map["glossaryTerms"]["src-t1"], "tgt-t1")
+
+    def test_term_conflict_lookup_failure_still_succeeds(self):
+        client = MagicMock()
+        client.create_glossary_term.side_effect = _conflict()
+        client.search.side_effect = Exception("boom")
+        id_map = _term_id_map()
+        term = {"sourceId": "src-t1", "name": "Rev", "glossaryId": "g"}
+        result = _import_resource(client, "d1", "p1", term, "glossaryTerms", id_map)
+        self.assertEqual(result, (True, True))
+        self.assertNotIn("src-t1", id_map["glossaryTerms"])
+
+    def test_same_term_name_in_two_glossaries_matches_mapped_glossary(self):
+        client = MagicMock()
+        client.search_types.return_value = {"items": []}
+        catalog = {
+            "glossaries": [{"sourceId": "src-gb", "name": "GB"}],
+            "glossaryTerms": [
+                {"sourceId": "src-t", "name": "Rev", "glossaryId": "src-gb"}
+            ],
+        }
+        with patch(
+            "smus_cicd.helpers.catalog_import._search_target_resources"
+        ) as mock_search:
+            mock_search.side_effect = lambda c, d, p, scope: {
+                "GLOSSARY": [{"glossaryItem": {"id": "gb", "name": "GB"}}],
+                "GLOSSARY_TERM": [
+                    {
+                        "glossaryTermItem": {
+                            "id": "t-a",
+                            "name": "Rev",
+                            "glossaryId": "ga",
+                        }
+                    },
+                    {
+                        "glossaryTermItem": {
+                            "id": "t-b",
+                            "name": "Rev",
+                            "glossaryId": "gb",
+                        }
+                    },
+                ],
+            }.get(scope, [])
+            id_map = _build_identifier_map(client, "d1", "p1", catalog)
+        self.assertEqual(id_map["glossaryTerms"]["src-t"], "t-b")
+
+
+class TestAssetConflictAndFallback(unittest.TestCase):
+    def test_asset_conflict_applies_revision_with_terms(self):
+        client = MagicMock()
+        client.create_asset.side_effect = _conflict()
+        client.get_asset.return_value = {"formsOutput": []}
+        id_map = _term_id_map()
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {"sourceId": "src-a", "name": "A1", "glossaryTerms": ["src-t1"]}
+        with patch(
+            "smus_cicd.helpers.catalog_import._search_target_resources",
+            return_value=[{"assetItem": {"identifier": "tgt-a", "name": "A1"}}],
+        ):
+            result = _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        self.assertEqual(result, (True, True))
+        kwargs = client.create_asset_revision.call_args[1]
+        self.assertEqual(kwargs["identifier"], "tgt-a")
+        self.assertEqual(kwargs["glossaryTerms"], ["tgt-t1"])
+        self.assertEqual(id_map["assets"]["src-a"], "tgt-a")
+
+    def test_asset_conflict_without_match_fails(self):
+        client = MagicMock()
+        client.create_asset.side_effect = _conflict()
+        resource = {"sourceId": "src-a", "name": "A1"}
+        with patch(
+            "smus_cicd.helpers.catalog_import._search_target_resources",
+            return_value=[],
+        ):
+            result = _import_resource(
+                client, "d1", "p1", resource, "assets", _term_id_map()
+            )
+        self.assertEqual(result, (False, False))
+        client.create_asset_revision.assert_not_called()
+
+    def test_create_asset_retries_without_terms_on_validation_error(self):
+        client = MagicMock()
+        client.create_asset.side_effect = [
+            _client_error("ValidationException"),
+            {"id": "new-a"},
+        ]
+        id_map = _term_id_map()
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {
+            "sourceId": "src-a",
+            "name": "A1",
+            "description": "d",
+            "glossaryTerms": ["src-t1"],
+        }
+        result = _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        self.assertEqual(result, (True, False))
+        first, second = [c[1] for c in client.create_asset.call_args_list]
+        self.assertIn("glossaryTerms", first)
+        self.assertNotIn("glossaryTerms", second)
+        self.assertEqual(second["description"], "d")
+
+    def test_revision_retries_without_terms_keeping_forms(self):
+        client = MagicMock()
+        client.get_asset.return_value = {"formsOutput": []}
+        client.create_asset_revision.side_effect = [
+            _client_error("ResourceNotFoundException"),
+            {},
+        ]
+        id_map = _term_id_map()
+        id_map["assets"]["src-a"] = "tgt-a"
+        id_map["glossaryTerms"]["src-t1"] = "tgt-t1"
+        resource = {
+            "sourceId": "src-a",
+            "name": "A1",
+            "description": "new",
+            "glossaryTerms": ["src-t1"],
+        }
+        result = _import_resource(client, "d1", "p1", resource, "assets", id_map)
+        self.assertEqual(result, (True, True))
+        second = client.create_asset_revision.call_args_list[1][1]
+        self.assertNotIn("glossaryTerms", second)
+        self.assertEqual(second["description"], "new")
+
+    def test_other_errors_do_not_retry(self):
+        client = MagicMock()
+        client.create_asset.side_effect = _client_error("AccessDeniedException")
+        resource = {"sourceId": "src-a", "name": "A1", "glossaryTerms": ["x"]}
+        id_map = _term_id_map()
+        result = _import_resource(
+            client, "d1", "p1", resource, "assets", id_map, same_domain=True
+        )
+        self.assertEqual(result, (False, False))
+        self.assertEqual(client.create_asset.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRemapTermRelations(unittest.TestCase):
+    def setUp(self):
+        self.id_map = _term_id_map()
+        self.id_map["glossaryTerms"]["t2"] = "tgt-t2"
+
+    def test_mapped_relations_unchanged(self):
+        result = _remap_term_relations(
+            {"isA": ["t2"]}, self.id_map, {"t2"}, False, "ctx"
+        )
+        self.assertEqual(result, {"isA": ["tgt-t2"]})
+
+    def test_unmapped_cross_domain_dropped_with_warning(self):
+        with self.assertLogs("smus_cicd.helpers.catalog_import", "WARNING") as logs:
+            result = _remap_term_relations(
+                {"isA": ["t2", "ext"]}, self.id_map, {"t2"}, False, "term T1"
+            )
+        self.assertEqual(result, {"isA": ["tgt-t2"]})
+        self.assertIn("ext", logs.output[0])
+
+    def test_external_same_domain_passes_through(self):
+        result = _remap_term_relations(
+            {"isA": ["ext"]}, self.id_map, {"t2"}, True, "ctx"
+        )
+        self.assertEqual(result, {"isA": ["ext"]})
+
+    def test_bundled_term_with_failed_import_dropped(self):
+        result = _remap_term_relations(
+            {"isA": ["t3"]}, self.id_map, {"t3"}, True, "ctx"
+        )
+        self.assertEqual(result, {})
+
+    def test_empty_relation_type_omitted_and_scalar_kept(self):
+        result = _remap_term_relations(
+            {"isA": ["ext"], "custom": "x"}, self.id_map, set(), False, "ctx"
+        )
+        self.assertEqual(result, {"custom": "x"})
+
+    def test_resolve_cross_references_omits_empty_term_relations(self):
+        resource = {"sourceId": "t1", "name": "T1", "termRelations": {"isA": ["ext"]}}
+        resolved = _resolve_cross_references(resource, "glossaryTerms", self.id_map)
+        self.assertNotIn("termRelations", resolved)
+
+    @patch("smus_cicd.helpers.catalog_import._get_datazone_client")
+    def test_second_pass_drops_unmapped_ids_and_skips_empty_update(
+        self, mock_get_client
+    ):
+        client = MagicMock()
+        mock_get_client.return_value = client
+        client.search.return_value = {"items": []}
+        client.search_types.return_value = {"items": []}
+        client.create_glossary.return_value = {"id": "g1"}
+        client.create_glossary_term.side_effect = [
+            {"id": "tgt-t1"},
+            {"id": "tgt-t2"},
+        ]
+        catalog_data = _make_valid_catalog(
+            glossaries=[{"sourceId": "g1", "name": "G1", "status": "ENABLED"}],
+            glossaryTerms=[
+                {
+                    "sourceId": "src-t1",
+                    "name": "T1",
+                    "glossaryId": "g1",
+                    "status": "ENABLED",
+                    "termRelations": {"isA": ["src-t2", "ext"]},
+                },
+                {
+                    "sourceId": "src-t2",
+                    "name": "T2",
+                    "glossaryId": "g1",
+                    "status": "ENABLED",
+                    "termRelations": {"isA": ["ext"]},
+                },
+            ],
+        )
+        import_catalog("d1", "p1", catalog_data, "us-east-1")
+        calls = [
+            c[1]
+            for c in client.update_glossary_term.call_args_list
+            if "termRelations" in c[1]
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["identifier"], "tgt-t1")
+        self.assertEqual(calls[0]["termRelations"], {"isA": ["tgt-t2"]})
+
+
+class TestDisabledTerms(unittest.TestCase):
+    """DataZone rejects DISABLED terms in glossaryTerms ("is not enabled")."""
+
+    def setUp(self):
+        self.id_map = _term_id_map()
+        self.id_map["glossaryTerms"].update({"on": "tgt-on", "off": "tgt-off"})
+
+    def test_disabled_term_dropped_enabled_kept(self):
+        with self.assertLogs("smus_cicd.helpers.catalog_import", "WARNING") as logs:
+            result = _remap_term_ids(
+                ["on", "off"], self.id_map, {"on", "off"}, True, "ctx", {"off"}
+            )
+        self.assertEqual(result, ["tgt-on"])
+        self.assertIn("DISABLED", logs.output[0])
+
+    def test_asset_with_only_disabled_term_omits_key(self):
+        resource = {"sourceId": "a1", "name": "A1", "glossaryTerms": ["off"]}
+        resolved = _resolve_cross_references(
+            resource, "assets", self.id_map, {"on", "off"}, True, {"off"}
+        )
+        self.assertNotIn("glossaryTerms", resolved)
+
+    def test_data_product_item_drops_disabled_term(self):
+        resource = {
+            "sourceId": "dp1",
+            "name": "DP",
+            "items": [{"identifier": "a1", "glossaryTerms": ["on", "off"]}],
+        }
+        resolved = _resolve_cross_references(
+            resource, "dataProducts", self.id_map, {"on", "off"}, True, {"off"}
+        )
+        self.assertEqual(resolved["items"][0]["glossaryTerms"], ["tgt-on"])
+
+    @patch("smus_cicd.helpers.catalog_import._get_datazone_client")
+    def test_import_catalog_drops_disabled_term_from_asset(self, mock_get_client):
+        client = MagicMock()
+        mock_get_client.return_value = client
+        client.search.return_value = {"items": []}
+        client.search_types.return_value = {"items": []}
+        client.create_glossary.return_value = {"id": "g1"}
+        client.create_glossary_term.side_effect = [
+            {"id": "tgt-on"},
+            {"id": "tgt-off"},
+        ]
+        client.create_asset.return_value = {"id": "tgt-a1"}
+        catalog_data = _make_valid_catalog(
+            glossaries=[{"sourceId": "g1", "name": "G1", "status": "ENABLED"}],
+            glossaryTerms=[
+                {
+                    "sourceId": "on",
+                    "name": "On",
+                    "glossaryId": "g1",
+                    "status": "ENABLED",
+                },
+                {
+                    "sourceId": "off",
+                    "name": "Off",
+                    "glossaryId": "g1",
+                    "status": "DISABLED",
+                },
+            ],
+            assets=[
+                {
+                    "sourceId": "a1",
+                    "name": "A1",
+                    "typeIdentifier": "t",
+                    "glossaryTerms": ["on", "off"],
+                }
+            ],
+        )
+        import_catalog("d1", "p1", catalog_data, "us-east-1")
+        kwargs = client.create_asset.call_args[1]
+        self.assertEqual(kwargs["glossaryTerms"], ["tgt-on"])

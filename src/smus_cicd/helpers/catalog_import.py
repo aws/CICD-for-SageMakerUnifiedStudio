@@ -14,7 +14,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from botocore.exceptions import ClientError
 
@@ -475,7 +475,19 @@ def _build_identifier_map(
         source_id = term.get("sourceId")
         if not source_id:
             continue
-        target_id = _find_match(term, target_terms, "glossaryTermItem", "id")
+        # Term names are only unique within a glossary, so also match the
+        # (mapped) glossary when the search result reports one.
+        target_glossary_id = id_map["glossaries"].get(term.get("glossaryId"))
+        target_id = None
+        for item in target_terms:
+            target_item = item.get("glossaryTermItem", {})
+            if not term.get("name") or target_item.get("name") != term["name"]:
+                continue
+            item_glossary_id = target_item.get("glossaryId")
+            if item_glossary_id and item_glossary_id != target_glossary_id:
+                continue
+            target_id = target_item.get("id")
+            break
         if target_id:
             id_map["glossaryTerms"][source_id] = target_id
 
@@ -554,10 +566,86 @@ def _build_identifier_map(
     return id_map
 
 
+def _remap_term_ids(
+    term_ids: List[str],
+    id_map: Dict[str, Dict[str, str]],
+    bundle_term_ids: Optional[Set[str]],
+    same_domain: bool,
+    context: str,
+    disabled_term_ids: Optional[Set[str]] = None,
+) -> List[str]:
+    """
+    Remap source glossary term IDs to target IDs.
+
+    Mapped IDs are replaced. Unmapped IDs are dropped with a warning when the
+    term is part of the bundle (its import failed) or when the target is a
+    different domain (the source ID is meaningless there). Unmapped IDs of
+    terms outside the bundle are kept only for same-domain imports, where the
+    source ID is still valid.
+
+    Terms exported with status DISABLED are dropped with a warning: DataZone
+    rejects them in create_asset / create_asset_revision ("is not enabled"),
+    and one rejected term would otherwise fail the whole list.
+    """
+    term_map = id_map.get("glossaryTerms", {})
+    bundled = bundle_term_ids or set()
+    disabled = disabled_term_ids or set()
+    result: List[str] = []
+    for term_id in term_ids:
+        if term_id in disabled:
+            logger.warning(
+                "Dropping glossary term %s from %s: term is DISABLED",
+                term_id,
+                context,
+            )
+        elif term_id in term_map:
+            result.append(term_map[term_id])
+        elif term_id not in bundled and same_domain:
+            result.append(term_id)
+        else:
+            logger.warning(
+                "Dropping glossary term %s from %s: no matching term in the target",
+                term_id,
+                context,
+            )
+    return result
+
+
+def _remap_term_relations(
+    term_relations: Dict[str, Any],
+    id_map: Dict[str, Dict[str, str]],
+    bundle_term_ids: Optional[Set[str]],
+    same_domain: bool,
+    context: str,
+) -> Dict[str, Any]:
+    """
+    Remap the term IDs in each termRelations list with _remap_term_ids.
+    Relation types left with no IDs are omitted; non-list values are kept.
+    """
+    resolved: Dict[str, Any] = {}
+    for relation_type, term_ids in term_relations.items():
+        if isinstance(term_ids, list):
+            remapped = _remap_term_ids(
+                term_ids,
+                id_map,
+                bundle_term_ids,
+                same_domain,
+                f"{context} {relation_type}",
+            )
+            if remapped:
+                resolved[relation_type] = remapped
+        else:
+            resolved[relation_type] = term_ids
+    return resolved
+
+
 def _resolve_cross_references(
     resource: Dict[str, Any],
     resource_type: str,
     id_map: Dict[str, Dict[str, str]],
+    bundle_term_ids: Optional[Set[str]] = None,
+    same_domain: bool = False,
+    disabled_term_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
     Replace source identifiers in cross-reference fields with target identifiers.
@@ -566,6 +654,9 @@ def _resolve_cross_references(
         resource: Resource dict with source identifiers
         resource_type: Type of resource
         id_map: Mapping from source to target identifiers
+        bundle_term_ids: Source IDs of glossary terms contained in the bundle
+        same_domain: True when the target domain is the bundle's source domain
+        disabled_term_ids: Source IDs of bundled terms with status DISABLED
 
     Returns:
         Resource dict with resolved cross-references
@@ -581,28 +672,44 @@ def _resolve_cross_references(
         # Resolve termRelations — each relation type maps to a list of term IDs
         term_relations = resource.get("termRelations")
         if term_relations and isinstance(term_relations, dict):
-            resolved_relations: Dict[str, Any] = {}
-            term_map = id_map.get("glossaryTerms", {})
-            for relation_type, term_ids in term_relations.items():
-                if isinstance(term_ids, list):
-                    resolved_ids = [term_map.get(tid, tid) for tid in term_ids]
-                    resolved_relations[relation_type] = resolved_ids
-                else:
-                    resolved_relations[relation_type] = term_ids
-            resolved["termRelations"] = resolved_relations
+            resolved_relations = _remap_term_relations(
+                term_relations,
+                id_map,
+                bundle_term_ids,
+                same_domain,
+                f"term {resource.get('name')}",
+            )
+            if resolved_relations:
+                resolved["termRelations"] = resolved_relations
+            else:
+                resolved.pop("termRelations", None)
 
     elif resource_type == "assets":
         # Resolve typeIdentifier reference
         source_type_id = resource.get("typeIdentifier")
         if source_type_id and source_type_id in id_map.get("assetTypes", {}):
             resolved["typeIdentifier"] = id_map["assetTypes"][source_type_id]
+        # Remap glossary term IDs; the API rejects an empty list, so omit it
+        asset_terms = resource.get("glossaryTerms")
+        if asset_terms:
+            remapped = _remap_term_ids(
+                asset_terms,
+                id_map,
+                bundle_term_ids,
+                same_domain,
+                f"asset {resource.get('name')}",
+                disabled_term_ids,
+            )
+            if remapped:
+                resolved["glossaryTerms"] = remapped
+            else:
+                resolved.pop("glossaryTerms", None)
 
     elif resource_type == "dataProducts":
         # Resolve asset identifiers and glossary term IDs inside items
         items = resource.get("items")
         if items and isinstance(items, list):
             asset_map = id_map.get("assets", {})
-            term_map = id_map.get("glossaryTerms", {})
             resolved_items = []
             for item in items:
                 item_copy = dict(item)
@@ -611,9 +718,18 @@ def _resolve_cross_references(
                     item_copy["identifier"] = asset_map[src_id]
                 glossary_terms = item_copy.get("glossaryTerms")
                 if glossary_terms and isinstance(glossary_terms, list):
-                    item_copy["glossaryTerms"] = [
-                        term_map.get(tid, tid) for tid in glossary_terms
-                    ]
+                    remapped = _remap_term_ids(
+                        glossary_terms,
+                        id_map,
+                        bundle_term_ids,
+                        same_domain,
+                        f"data product {resource.get('name')}",
+                        disabled_term_ids,
+                    )
+                    if remapped:
+                        item_copy["glossaryTerms"] = remapped
+                    else:
+                        item_copy.pop("glossaryTerms", None)
                 resolved_items.append(item_copy)
             resolved["items"] = resolved_items
 
@@ -882,6 +998,94 @@ def _normalize_forms_input_for_api(
     return forms_input
 
 
+def _call_without_terms_on_failure(api_call, kwargs: Dict[str, Any], name: str):
+    """
+    Call an asset create/revision API. If the service rejects the request while
+    glossaryTerms were sent, retry once without them so forms and description
+    are still applied.
+    """
+    try:
+        return api_call(**kwargs)
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if "glossaryTerms" in kwargs and code in (
+            "ValidationException",
+            "ResourceNotFoundException",
+        ):
+            logger.warning(
+                f"Asset {name} rejected glossaryTerms ({code}); "
+                f"retrying without glossary terms"
+            )
+            retry_kwargs = {k: v for k, v in kwargs.items() if k != "glossaryTerms"}
+            return api_call(**retry_kwargs)
+        raise
+
+
+def _find_existing_asset(
+    client, domain_id: str, project_id: str, asset: Dict[str, Any]
+) -> Optional[str]:
+    """Find an asset in the target project by externalIdentifier or name."""
+    try:
+        items = _search_target_resources(client, domain_id, project_id, "ASSET")
+    except Exception as e:
+        logger.warning(f"Failed to search target assets: {e}")
+        return None
+    source_ext_id = asset.get("externalIdentifier")
+    for item in items:
+        target = item.get("assetItem", {})
+        target_ext_id = target.get("externalIdentifier")
+        if (
+            source_ext_id
+            and target_ext_id
+            and _normalize_external_identifier(source_ext_id)
+            == _normalize_external_identifier(target_ext_id)
+        ):
+            return target.get("identifier")
+    for item in items:
+        target = item.get("assetItem", {})
+        if asset.get("name") and target.get("name") == asset["name"]:
+            return target.get("identifier")
+    return None
+
+
+def _record_existing_term(
+    client,
+    domain_id: str,
+    term: Dict[str, Any],
+    source_id: str,
+    id_map: Dict[str, Dict[str, str]],
+) -> None:
+    """After a term ConflictException, record the existing term's target ID."""
+    try:
+        next_token = None
+        while True:
+            params = {
+                "domainIdentifier": domain_id,
+                "searchScope": "GLOSSARY_TERM",
+                "searchText": term.get("name"),
+                "searchIn": [{"attribute": "name"}],
+            }
+            if next_token:
+                params["nextToken"] = next_token
+            response = client.search(**params)
+            for item in response.get("items", []):
+                target = item.get("glossaryTermItem", {})
+                if (
+                    target.get("name") == term.get("name")
+                    and target.get("glossaryId") == term.get("glossaryId")
+                    and target.get("id")
+                ):
+                    id_map["glossaryTerms"][source_id] = target["id"]
+                    return
+            next_token = response.get("nextToken")
+            if not next_token:
+                break
+    except Exception as e:
+        logger.warning(f"Failed to look up existing term {term.get('name')}: {e}")
+        return
+    logger.warning(f"Could not locate existing glossary term {term.get('name')}")
+
+
 def _import_resource(
     client,
     domain_id: str,
@@ -889,6 +1093,9 @@ def _import_resource(
     resource: Dict[str, Any],
     resource_type: str,
     id_map: Dict[str, Dict[str, str]],
+    bundle_term_ids: Optional[Set[str]] = None,
+    same_domain: bool = False,
+    disabled_term_ids: Optional[Set[str]] = None,
 ) -> Tuple[bool, bool]:
     """
     Create or update a single resource in the target project.
@@ -900,6 +1107,9 @@ def _import_resource(
         resource: Resource to import
         resource_type: Type of resource
         id_map: Identifier mapping
+        bundle_term_ids: Source IDs of glossary terms contained in the bundle
+        same_domain: True when the target domain is the bundle's source domain
+        disabled_term_ids: Source IDs of bundled terms with status DISABLED
 
     Returns:
         Tuple of (success, is_update)
@@ -916,7 +1126,14 @@ def _import_resource(
     is_update = existing_id is not None
 
     # Resolve cross-references
-    resolved = _resolve_cross_references(resource, resource_type, id_map)
+    resolved = _resolve_cross_references(
+        resource,
+        resource_type,
+        id_map,
+        bundle_term_ids,
+        same_domain,
+        disabled_term_ids,
+    )
 
     try:
         if resource_type == "glossaries":
@@ -1057,6 +1274,43 @@ def _import_resource(
                     domain_id=domain_id,
                     project_id=project_id,
                 )
+            if not is_update:
+                kwargs = {
+                    "domainIdentifier": domain_id,
+                    "owningProjectIdentifier": project_id,
+                    "name": resolved.get("name"),
+                }
+                if resolved.get("description"):
+                    kwargs["description"] = resolved["description"]
+                if resolved.get("typeIdentifier"):
+                    kwargs["typeIdentifier"] = resolved["typeIdentifier"]
+                if normalized_forms:
+                    kwargs["formsInput"] = normalized_forms
+                if resolved.get("externalIdentifier"):
+                    kwargs["externalIdentifier"] = resolved["externalIdentifier"]
+                if resolved.get("glossaryTerms"):
+                    kwargs["glossaryTerms"] = resolved["glossaryTerms"]
+                try:
+                    response = _call_without_terms_on_failure(
+                        client.create_asset, kwargs, name
+                    )
+                    id_map["assets"][source_id] = response.get("id")
+                except ClientError as create_err:
+                    if create_err.response["Error"]["Code"] != "ConflictException":
+                        raise
+                    # Asset exists but the ID map missed it: apply a revision
+                    # so forms and terms are not silently dropped.
+                    existing_id = _find_existing_asset(
+                        client, domain_id, project_id, resolved
+                    )
+                    if not existing_id:
+                        logger.error(
+                            f"Asset {name} already exists but could not be "
+                            f"located in the target project"
+                        )
+                        return False, False
+                    id_map["assets"][source_id] = existing_id
+                    is_update = True
             if is_update:
                 # For asset revisions, merge exported forms with existing
                 # managed forms from the target asset.  The API requires
@@ -1102,24 +1356,12 @@ def _import_resource(
                     kwargs["description"] = resolved["description"]
                 if merged:
                     kwargs["formsInput"] = merged
+                if resolved.get("glossaryTerms"):
+                    kwargs["glossaryTerms"] = resolved["glossaryTerms"]
                 # DataZone has no update_asset; use create_asset_revision instead
-                client.create_asset_revision(**kwargs)
-            else:
-                kwargs = {
-                    "domainIdentifier": domain_id,
-                    "owningProjectIdentifier": project_id,
-                    "name": resolved.get("name"),
-                }
-                if resolved.get("description"):
-                    kwargs["description"] = resolved["description"]
-                if resolved.get("typeIdentifier"):
-                    kwargs["typeIdentifier"] = resolved["typeIdentifier"]
-                if normalized_forms:
-                    kwargs["formsInput"] = normalized_forms
-                if resolved.get("externalIdentifier"):
-                    kwargs["externalIdentifier"] = resolved["externalIdentifier"]
-                response = client.create_asset(**kwargs)
-                id_map["assets"][source_id] = response.get("id")
+                _call_without_terms_on_failure(
+                    client.create_asset_revision, kwargs, name
+                )
 
         elif resource_type == "dataProducts":
             if is_update:
@@ -1151,6 +1393,8 @@ def _import_resource(
 
     except ClientError as e:
         if e.response["Error"]["Code"] == "ConflictException":
+            if resource_type == "glossaryTerms" and not is_update:
+                _record_existing_term(client, domain_id, resolved, source_id, id_map)
             logger.info(
                 f"Resource {name} already exists (ConflictException), treating as update"
             )
@@ -1409,6 +1653,18 @@ def import_catalog(
     # Build identifier mapping
     id_map = _build_identifier_map(client, domain_id, project_id, catalog_data)
 
+    bundle_term_ids = {
+        t["sourceId"]
+        for t in catalog_data.get("glossaryTerms", [])
+        if t.get("sourceId")
+    }
+    same_domain = catalog_data.get("metadata", {}).get("sourceDomainId") == domain_id
+    disabled_term_ids = {
+        t["sourceId"]
+        for t in catalog_data.get("glossaryTerms", [])
+        if t.get("sourceId") and t.get("status") == "DISABLED"
+    }
+
     # Initialize counters
     created = 0
     updated = 0
@@ -1423,7 +1679,15 @@ def import_catalog(
     for resource_type in CREATION_ORDER:
         for resource in catalog_data.get(resource_type, []):
             success, is_update = _import_resource(
-                client, domain_id, project_id, resource, resource_type, id_map
+                client,
+                domain_id,
+                project_id,
+                resource,
+                resource_type,
+                id_map,
+                bundle_term_ids,
+                same_domain,
+                disabled_term_ids,
             )
             if success:
                 if is_update:
@@ -1451,15 +1715,15 @@ def import_catalog(
         if not target_id:
             continue
         # Resolve term relation IDs from source → target
-        resolved_relations: Dict[str, Any] = {}
-        term_map = id_map.get("glossaryTerms", {})
-        for relation_type, term_ids in term_relations.items():
-            if isinstance(term_ids, list):
-                resolved_relations[relation_type] = [
-                    term_map.get(tid, tid) for tid in term_ids
-                ]
-            else:
-                resolved_relations[relation_type] = term_ids
+        resolved_relations = _remap_term_relations(
+            term_relations,
+            id_map,
+            bundle_term_ids,
+            same_domain,
+            f"term {term.get('name')}",
+        )
+        if not resolved_relations:
+            continue
         # Resolve glossaryId
         glossary_id = term.get("glossaryId")
         target_glossary_id = id_map.get("glossaries", {}).get(glossary_id, glossary_id)
