@@ -719,6 +719,12 @@ class TestFeature(IntegrationTestBase):
 - **Uses**: smus-direct-deploy.yml
 - **Manifest**: `examples/analytic-workflow/ml/deployment/manifest.yaml`
 
+**Deploy Multi-Target Operators** (`analytic-multi-target-operators.yml`)
+- **Trigger**: Push to specific branches, path changes, workflow_dispatch
+- **Uses**: smus-direct-deploy.yml
+- **Manifest**: `examples/analytic-workflow/multi-target-operators/manifest.yaml`
+- **Deploys to**: `test-group-a` and `test-group-b` in the test account, via one multi-value `--targets test-group-a,test-group-b`
+
 ### 9.4 Lifecycle Demo Workflows
 
 **Serverless Pipeline Lifecycle** (`serverless-pipeline-lifecycle.yml`)

@@ -41,6 +41,7 @@ jobs:
             "Deploy Catalog Import Export"
             "E2E Notebook Sync"
             "Deploy Python/Bash Operators"
+            "Deploy Multi-Target Operators"
           )
 
           WORKFLOW_SUMMARY=""

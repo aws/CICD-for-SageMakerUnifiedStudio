@@ -278,7 +278,7 @@ aws-smus-cicd-cli deploy [OPTIONS] [TARGET_POSITIONAL]
 
 #### Options
 - **`-m, --manifest`**: Path to bundle manifest file (default: `manifest.yaml`)
-- **`-t, --targets`**: Target name(s) - single target or comma-separated list (uses default target if not specified)
+- **`-t, --targets`**: Target name(s) (required) - a single target, a comma-separated list, and/or repeated `-t` flags (e.g. `-t test -t prod`). See [Multiple targets](#multiple-targets)
 - **`-b, --bundle-archive-path`**: Path to pre-created bundle file (optional)
 - **`--dry-run`**: Preview the deployment without making any changes. Validates the manifest, bundle, IAM permissions, resource reachability, catalog dependencies, and workflow definitions, then produces a structured report of what would happen and any issues detected. No resources are created, modified, or deleted. This is a best-effort check — a passing dry run does not guarantee deployment success.
 - **`--output`**: Output format for the dry-run report: `text` (default, human-readable) or `json` (machine-readable). Only applies when `--dry-run` is used.
@@ -291,11 +291,12 @@ aws-smus-cicd-cli deploy [OPTIONS] [TARGET_POSITIONAL]
 #### Examples
 
 ```bash
-# Deploy to default target
-aws-smus-cicd-cli deploy
+# Deploy to a single target
+aws-smus-cicd-cli deploy --targets test
 
-# Deploy to specific targets
+# Deploy to several targets, in order (test first, then prod)
 aws-smus-cicd-cli deploy --targets test,prod
+aws-smus-cicd-cli deploy -t test -t prod
 
 # Deploy with pre-created bundle
 aws-smus-cicd-cli deploy --targets test --manifest /path/to/bundle.zip
@@ -315,6 +316,15 @@ aws-smus-cicd-cli deploy --dry-run --targets test --output json
 # Skip pre-deployment validation for faster deployment
 aws-smus-cicd-cli deploy --targets test --skip-validation
 ```
+
+#### Multiple targets
+
+When `--targets` names more than one target, `deploy` deploys every one of them:
+
+- All target names are checked against the manifest before anything is deployed; unknown names are listed and nothing is deployed. The dry-run / pre-deployment validation also covers every listed target, with each finding prefixed by `[<target>]`.
+- Targets are deployed sequentially, in the order given, each with the full deployment pipeline (storage, workflow validation, bootstrap actions, events) and the same bundle.
+- Deployment is fail-fast: it stops at the first target that fails, exits non-zero, and reports which targets were already deployed and which were not.
+- Duplicate and blank entries (e.g. `test,,test`) are ignored.
 
 #### Dry Run Mode
 
@@ -841,6 +851,7 @@ Resources are deleted in this fixed dependency order per stage:
 - **⚠️ Deletes all matching resources**: The destroy command deletes ALL resources listed in the manifest and workflow definitions, including resources that may have been created manually by users — not only those originally created by the CI/CD tool. Review the destruction plan carefully before confirming.
 - **Active runs handled automatically**: MWAA Serverless terminates active workflow runs when a workflow is deleted. The validation phase detects and reports active runs in the destruction plan for visibility, but no explicit stopping is required.
 - **Collision detection**: If more QuickSight resources or Airflow workflows match than declared in the manifest, destroy aborts before deleting anything.
+- **Operator code removed**: When the manifest has workflows with a `code` field, destroy also deletes `operatorFiles/<application>/` under each storage connection's base location (listed as an `s3_prefix` entry). Only this application's folder is matched (exact prefix ending in `/`); other applications' folders and sibling names are never touched. Folders written by older CLI versions without the application level (`operatorFiles/<workflow>-<timestamp>/`) are not deleted and must be removed manually. Existing workflows keep pointing at their current code key until redeployed.
 - **Built-in connections protected**: `default.*` connections are never deleted.
 - **Managed catalog resources protected**: Resources with `amazon.datazone.*` namespace are never deleted.
 - **Catalog warning**: When `deployment_configuration.catalog` is present, all project-owned catalog resources are deleted (not just imported ones). Set `disable: true` under `deployment_configuration.catalog` to skip catalog deletion.

@@ -10,6 +10,25 @@ from . import datazone
 from .boto3_client import create_client
 
 
+def parse_target_list(targets: Optional[str]) -> List[str]:
+    """
+    Parse a comma-separated target string into an ordered list of names.
+
+    Whitespace around each name is stripped, empty entries are dropped and
+    duplicates are removed while keeping first-seen order.
+
+    Args:
+        targets: Comma-separated target names (e.g. "dev, test") or None
+
+    Returns:
+        List of unique, non-empty target names in the order given
+    """
+    if not targets:
+        return []
+    names = [t.strip() for t in targets.split(",")]
+    return list(dict.fromkeys(n for n in names if n))
+
+
 def build_domain_config(target_config) -> Dict[str, Any]:
     """
     Build domain configuration from target config.

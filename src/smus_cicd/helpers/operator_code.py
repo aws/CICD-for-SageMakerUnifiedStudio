@@ -15,10 +15,37 @@ repackage — multiple modules or third-party dependencies must be packaged into
 from __future__ import annotations
 
 import os
+import string
 from typing import Optional, Tuple
 
 # Operator code file types MWAA Serverless accepts, uploaded as-is.
 OPERATOR_CODE_EXTENSIONS: Tuple[str, ...] = (".py", ".sh", ".zip")
+
+
+OPERATOR_FILES_DIR = "operatorFiles"
+_SAFE_CHARS = frozenset(string.ascii_letters + string.digits + "-")
+
+
+def operator_files_app_prefix(s3_prefix: str, application_name: str) -> str:
+    """Return the application-scoped S3 folder for deployed operator code.
+
+    Layout: ``{s3_prefix}operatorFiles/{application}/``. ``deploy`` writes
+    ``<workflow>-<ts>/<filename>`` under it and ``destroy`` deletes exactly this
+    folder. The application name is encoded injectively into one slash-free
+    path segment: ``[A-Za-z0-9-]`` are kept and every other byte (including
+    ``_``, ``.`` and ``/``) becomes ``_XX`` (uppercase hex of the UTF-8 byte).
+    Distinct names therefore never share a folder (``My-App``, ``My.App`` and
+    ``My_App`` stay different). The trailing ``/`` keeps
+    ``operatorFiles/<app>-other/`` and ``operatorFiles/<app>x/`` out of a prefix
+    match.
+    """
+    if not application_name:
+        raise ValueError("application name is required to place operator code")
+    safe_app = "".join(
+        chr(b) if chr(b) in _SAFE_CHARS else f"_{b:02X}"
+        for b in application_name.encode("utf-8")
+    )
+    return f"{s3_prefix}{OPERATOR_FILES_DIR}/{safe_app}/"
 
 
 def is_code_artifact(path: str) -> bool:
