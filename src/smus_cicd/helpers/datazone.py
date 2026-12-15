@@ -116,8 +116,17 @@ def resolve_domain_id(
         raise
 
 
-def get_project_user_role_arn(project_name: str, domain_name: str, region: str) -> str:
-    """Get the user role ARN for a DataZone project from its tooling environment."""
+def get_project_user_role_arn(
+    project_name: str,
+    domain_name: Optional[str],
+    region: str,
+    domain_id: Optional[str] = None,
+) -> str:
+    """Get the user role ARN for a DataZone project from its tooling environment.
+
+    When domain_id is provided it is used directly, avoiding a name-based
+    ListDomains lookup.
+    """
     import typer
 
     from .logger import get_logger
@@ -129,7 +138,8 @@ def get_project_user_role_arn(project_name: str, domain_name: str, region: str) 
 
     try:
         # Get domain and project IDs
-        domain_id = get_domain_id_by_name(domain_name, region)
+        if not domain_id:
+            domain_id = get_domain_id_by_name(domain_name, region)
         typer.echo(f"🔍 DEBUG: Resolved domain_id={domain_id}")
         if not domain_id:
             raise ValueError(f"Domain '{domain_name}' not found in region {region}")
@@ -836,11 +846,11 @@ def get_environment_configuration_id(datazone_client, domain_id, env_name):
 
 
 def wait_for_data_source_runs_completion(
-    domain_name, project_id, region, max_wait_seconds=300
+    domain_name, project_id, region, max_wait_seconds=300, domain_id=None
 ):
     """Wait for any running data source runs to complete."""
     try:
-        domain_id = get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or get_domain_id_by_name(domain_name, region)
         if not domain_id:
             return
 
@@ -884,10 +894,10 @@ def wait_for_data_source_runs_completion(
         print(f"Warning: Error waiting for data source runs: {str(e)}")
 
 
-def delete_project_custom_form_types(domain_name, project_id, region):
+def delete_project_custom_form_types(domain_name, project_id, region, domain_id=None):
     """Delete custom form types owned by a project that start with SageMakerUnifiedStudioScheduleFormType."""
     try:
-        domain_id = get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or get_domain_id_by_name(domain_name, region)
         if not domain_id:
             raise Exception(f"Domain '{domain_name}' not found")
 
@@ -931,10 +941,10 @@ def delete_project_custom_form_types(domain_name, project_id, region):
         return []
 
 
-def delete_project_data_sources(domain_name, project_id, region):
+def delete_project_data_sources(domain_name, project_id, region, domain_id=None):
     """Delete all data sources in a project."""
     try:
-        domain_id = get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or get_domain_id_by_name(domain_name, region)
         if not domain_id:
             return []
 
@@ -970,10 +980,10 @@ def delete_project_data_sources(domain_name, project_id, region):
         return []
 
 
-def delete_project_environments(domain_name, project_id, region):
+def delete_project_environments(domain_name, project_id, region, domain_id=None):
     """Delete all environments in a project and wait for completion."""
     try:
-        domain_id = get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or get_domain_id_by_name(domain_name, region)
         if not domain_id:
             return []
 
@@ -1032,24 +1042,26 @@ def delete_project_environments(domain_name, project_id, region):
         return []
 
 
-def delete_project(domain_name, project_id, region):
+def delete_project(domain_name, project_id, region, domain_id=None):
     """Delete a DataZone project."""
     try:
-        domain_id = get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or get_domain_id_by_name(domain_name, region)
         if not domain_id:
             raise Exception(f"Domain '{domain_name}' not found")
 
         # First, delete all environments and wait for completion
         print("Deleting project environments...")
         deleted_environments = delete_project_environments(
-            domain_name, project_id, region
+            domain_name, project_id, region, domain_id=domain_id
         )
         if deleted_environments:
             print(f"Deleted environments: {', '.join(deleted_environments)}")
 
         # Delete data sources to stop metadata generation
         print("Deleting data sources...")
-        deleted_sources = delete_project_data_sources(domain_name, project_id, region)
+        deleted_sources = delete_project_data_sources(
+            domain_name, project_id, region, domain_id=domain_id
+        )
         if deleted_sources:
             print(f"Deleted data sources: {', '.join(deleted_sources)}")
             # Wait for data sources to be deleted
@@ -1059,7 +1071,7 @@ def delete_project(domain_name, project_id, region):
 
         # Try to delete any custom form types owned by this project
         deleted_forms = delete_project_custom_form_types(
-            domain_name, project_id, region
+            domain_name, project_id, region, domain_id=domain_id
         )
         if deleted_forms:
             print(f"Deleted custom form types: {', '.join(deleted_forms)}")
@@ -1961,15 +1973,7 @@ def target_uses_serverless_airflow(manifest, target_config) -> bool:
 
     try:
         # Resolve domain and project IDs
-        domain_id, _ = resolve_domain_id(
-            target_config.domain.name,
-            (
-                target_config.domain.tags
-                if hasattr(target_config.domain, "tags")
-                else None
-            ),
-            region,
-        )
+        domain_id, _ = get_domain_from_target_config(target_config, region)
 
         if not domain_id:
             return False

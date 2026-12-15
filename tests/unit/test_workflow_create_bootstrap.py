@@ -277,7 +277,7 @@ def test_handle_workflow_create_role_lookup_failure(mock_action, mock_context):
 
         # Verify it was called with correct parameters
         mock_dz.get_project_user_role_arn.assert_called_once_with(
-            "test-project", "test-domain", "us-east-1"
+            "test-project", "test-domain", "us-east-1", domain_id="domain-123"
         )
 
 

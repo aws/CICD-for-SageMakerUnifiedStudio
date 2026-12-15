@@ -159,7 +159,9 @@ def handle_workflow_create(
             typer.echo(f"❌ Failed to resolve domain: {e}")
             return False
 
-    role_arn = datazone.get_project_user_role_arn(project_name, domain_name, region)
+    role_arn = datazone.get_project_user_role_arn(
+        project_name, domain_name, region, domain_id=domain_id
+    )
     if not role_arn:
         typer.echo("❌ No project user role found")
         return False
