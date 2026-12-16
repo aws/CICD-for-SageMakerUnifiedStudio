@@ -301,7 +301,7 @@ transformers==5.10.1
 typer==0.20.0
 typing-extensions==4.16.0
 typing-inspect==0.9.0
-typing-inspection==0.4.2
+typing-inspection==0.4.5
 tzdata==2025.2
 ujson==5.13.0
 urllib3==2.8.0
