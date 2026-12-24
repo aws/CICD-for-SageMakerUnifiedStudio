@@ -8,7 +8,7 @@ test shows exactly which of them destroy touches.
 """
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -65,7 +65,8 @@ for _wf in WORKFLOWS:
 @pytest.fixture
 def aws(monkeypatch):
     monkeypatch.setenv("TEST_DOMAIN_REGION", "us-east-1")
-    monkeypatch.setenv("AWS_ACCOUNT_ID", "111111111111")
+    sts = MagicMock()
+    sts.get_caller_identity.return_value = {"Account": "111111111111"}
     state = {
         "bucket": set(OWN_KEYS + OWN_OPERATOR_KEYS + OTHER_KEYS),
         "deleted_arns": [],
@@ -133,6 +134,9 @@ def aws(monkeypatch):
             side_effect=delete_objects,
         ),
         patch("smus_cicd.helpers.destroy_executor.delete_project"),
+        # ${AWS_ACCOUNT_ID} in the manifest is resolved through STS; never
+        # let the unit tests reach AWS.
+        patch("smus_cicd.helpers.utils.create_client", return_value=sts),
     ]
     mocks = [p.start() for p in patches]
     state["delete_project"] = mocks[10]

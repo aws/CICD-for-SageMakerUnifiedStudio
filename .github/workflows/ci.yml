@@ -46,6 +46,37 @@ jobs:
       run: |
         isort --check-only --diff src/
 
+  unit-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # No AWS credentials are configured for this job on purpose: unit tests
+    # must be hermetic. Metadata lookups are disabled so that any test that
+    # forgets to mock AWS fails fast instead of hanging.
+    env:
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+    - name: Run unit tests
+      run: |
+        pytest tests/unit/ --junit-xml=tests/test-outputs/test-results-unit.xml
+    - name: Upload unit test results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: unit-test-results
+        path: |
+          tests/test-outputs/test-results-unit.xml
+          tests/test-outputs/coverage.xml
+        retention-days: 30
   security:
     runs-on: ubuntu-latest
     steps:
