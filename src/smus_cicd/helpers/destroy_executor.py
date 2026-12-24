@@ -656,7 +656,9 @@ def _destroy_stage(
                     )
                 )
             else:
-                delete_project(domain_name, project_id, effective_region)
+                delete_project(
+                    domain_name, project_id, effective_region, domain_id=domain_id
+                )
                 _log(f"  ✅ Deleted DataZone project: {stage_config.project.name}")
                 results.append(
                     ResourceResult(
