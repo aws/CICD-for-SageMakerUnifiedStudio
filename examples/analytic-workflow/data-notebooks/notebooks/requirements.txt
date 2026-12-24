@@ -221,7 +221,7 @@ pymssql==2.3.13
 pymysql==1.2.4
 pyopenssl==26.4.0
 pyparsing==3.2.5
-pypdf==6.21.4
+pypdf==7.4.2
 pyroaring==1.2.0
 pyspark==3.5.8
 python-dateutil==3.0.0
