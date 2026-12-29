@@ -86,6 +86,7 @@ def run_command(
 
                 # Add domain information from target for proper connection retrieval
                 config["domain"] = {
+                    "id": target_config.domain.id,
                     "name": target_config.domain.name,
                     "region": target_config.domain.region,
                 }
@@ -307,6 +308,7 @@ def _prepare_config(target_config) -> Dict[str, Any]:
     """
     config = load_config()
     config["domain"] = {
+        "id": target_config.domain.id,
         "name": target_config.domain.name,
         "region": target_config.domain.region,
     }

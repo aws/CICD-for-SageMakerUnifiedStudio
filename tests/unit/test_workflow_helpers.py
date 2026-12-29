@@ -370,6 +370,7 @@ class TestDataZoneConnectionDetection:
 
         target_config = MagicMock()
         target_config.domain.region = "us-east-1"
+        target_config.domain.id = None
         target_config.domain.name = "test-domain"
         target_config.domain.tags = {}
         target_config.project.name = "test-project"

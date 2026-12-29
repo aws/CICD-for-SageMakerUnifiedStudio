@@ -56,7 +56,7 @@ class ProjectManager:
                 stage_name, target_config, project_name, region
             )
             environments_ready = self._ensure_environments_exist(
-                stage_name, target_config, project_info, domain_name, region
+                stage_name, target_config, project_info, domain_name, region, domain_id
             )
             if not environments_ready:
                 raise Exception(
@@ -84,7 +84,12 @@ class ProjectManager:
                     "🔍 DEBUG: Project created successfully - calling _ensure_environments_exist"
                 )
                 environments_ready = self._ensure_environments_exist(
-                    stage_name, target_config, project_info, domain_name, region
+                    stage_name,
+                    target_config,
+                    project_info,
+                    domain_name,
+                    region,
+                    domain_id,
                 )
                 if not environments_ready:
                     raise Exception(
@@ -217,6 +222,7 @@ class ProjectManager:
             role_arn,
             owners,
             contributors,
+            domain_id,
         )
 
         print(f"🔍 DEBUG: DataZone API create_project returned: {created_project_id}")
@@ -227,7 +233,7 @@ class ProjectManager:
         print("🔍 DEBUG: Project creation succeeded")
 
         # Get domain ID for final project info lookup
-        domain_id = datazone.get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or datazone.get_domain_id_by_name(domain_name, region)
         if not domain_id:
             handle_error(f"Failed to find domain ID for {domain_name}")
 
@@ -406,6 +412,7 @@ class ProjectManager:
         role_arn,
         owners,
         contributors,
+        domain_id=None,
     ):
         """
         Create project using public DataZone API.
@@ -435,7 +442,7 @@ class ProjectManager:
             f"🔍 DEBUG _create_project_via_datazone_api: domain_name={domain_name}, region={region}"
         )
         # Get domain ID
-        domain_id = datazone.get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or datazone.get_domain_id_by_name(domain_name, region)
         print(f"🔍 DEBUG _create_project_via_datazone_api: domain_id={domain_id}")
         if not domain_id:
             handle_error(f"Domain '{domain_name}' not found")
@@ -842,6 +849,7 @@ class ProjectManager:
         project_info: Dict[str, Any],
         domain_name: str,
         region: str,
+        domain_id: Optional[str] = None,
     ) -> bool:
         """Ensure required environments exist in the project."""
         print(f"🔍 DEBUG: _ensure_environments_exist called for target: {stage_name}")
@@ -871,7 +879,9 @@ class ProjectManager:
             # Still create connections even if no environments specified
             if target_config.bootstrap:
                 project_id = project_info.get("project_id")
-                domain_id = datazone.get_domain_id_by_name(domain_name, region)
+                domain_id = domain_id or datazone.get_domain_id_by_name(
+                    domain_name, region
+                )
                 if project_id and domain_id:
                     self._ensure_manifest_connections(
                         target_config, domain_id, project_id, region
@@ -881,7 +891,7 @@ class ProjectManager:
         project_id = project_info.get("project_id")
 
         # Resolve domain_id the same way _create_new_project does
-        domain_id = datazone.get_domain_id_by_name(domain_name, region)
+        domain_id = domain_id or datazone.get_domain_id_by_name(domain_name, region)
 
         print(f"🔍 DEBUG: Resolved project_id: {project_id}, domain_id: {domain_id}")
 

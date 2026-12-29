@@ -126,6 +126,8 @@ def bundle_command(
             if "domain" not in config:
                 config["domain"] = {}
             config["domain"]["region"] = target_config.domain.region
+            if target_config.domain.id:
+                config["domain"]["id"] = target_config.domain.id
             if target_config.domain.name:
                 config["domain"]["name"] = target_config.domain.name
             if target_config.domain.tags:

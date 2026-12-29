@@ -50,7 +50,10 @@ class ContextResolver:
 
         # Get project IAM role
         iam_role = datazone.get_project_user_role_arn(
-            self.project_name, self.domain_name, self.region
+            self.project_name,
+            self.domain_name,
+            self.region,
+            domain_id=self.domain_id,
         )
 
         if not iam_role:
