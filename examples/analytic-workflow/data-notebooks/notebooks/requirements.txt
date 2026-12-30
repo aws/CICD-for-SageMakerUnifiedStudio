@@ -223,7 +223,7 @@ pyopenssl==26.4.0
 pyparsing==3.2.5
 pypdf==7.4.2
 pyroaring==1.2.0
-pyspark==3.5.8
+pyspark==4.3.0
 python-dateutil==3.0.0
 python-dotenv==1.2.2
 python-lsp-jsonrpc==1.1.2
